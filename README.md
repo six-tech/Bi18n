@@ -1,5 +1,7 @@
 # Bi18n
 
+[![CI](https://github.com/six-tech/Bi18n/actions/workflows/ci.yml/badge.svg)](https://github.com/six-tech/Bi18n/actions/workflows/ci.yml)
+
 Pure-Blood Unicode MessageFormat 2 translation workspace, ported from `dXn.I18n v0.1.2` (`db88a11b`) on top of `BIntl` with zero `unsafe`.
 
 ## Workspace Packages
