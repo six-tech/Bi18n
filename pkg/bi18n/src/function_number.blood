@@ -1,0 +1,672 @@
+namespace bi18n
+
+/// How a resolved number selects variants in `.match`.
+@derive(Copy, Eq)
+pub enum NumberSelect {
+    /// Cardinal plural category after exact numeric matches. Default.
+    Plural
+    /// Ordinal plural category after exact numeric matches.
+    Ordinal
+    /// Exact numeric matches only.
+    Exact
+}
+
+/// Internal tag for the 5 built-in numeric MF2 functions.
+@derive(Copy, Eq)
+pub enum NumberFunctionKind {
+    Number
+    Integer
+    Offset
+    Percent
+    Currency
+}
+
+/// A number resolved by `:number`, `:integer`, `:offset`, `:percent`, or `:currency`.
+@derive(Eq)
+pub struct NumberValue {
+    priv locale: bintl.Locale
+    priv operand: bintl.Number
+    priv options: bintl.NumberOptions
+    priv select: Option<NumberSelect>
+    priv select_set: bool
+    priv shown: bintl.Number
+    priv text: str
+}
+
+/// The input number before rounding/padding.
+pub fn NumberValue.operand(nv: NumberValue) -> bintl.Number {
+    nv.operand.clone()
+}
+
+/// The resolved display number used for plural selection.
+pub fn NumberValue.shown(nv: NumberValue) -> bintl.Number {
+    nv.shown.clone()
+}
+
+/// The formatting options used.
+pub fn NumberValue.options(nv: NumberValue) -> bintl.NumberOptions {
+    nv.options.clone()
+}
+
+/// How this value selects variants, or `.None` if selection is disallowed.
+pub fn NumberValue.selection(nv: NumberValue) -> Option<NumberSelect> {
+    nv.select
+}
+
+/// The pre-formatted text string.
+pub fn NumberValue.format_text(nv: NumberValue) -> str {
+    nv.text.clone()
+}
+
+/// The writing direction of this number's locale.
+pub fn NumberValue.direction(nv: NumberValue) -> bintl.Direction {
+    bintl.direction(nv.locale)
+}
+
+/// Selects matching variant keys (exact numeric matches before plural category).
+pub fn NumberValue.select_keys(nv: NumberValue, keys: [str]) -> Option<Vec<u64>> {
+    if nv.options.style is .Currency(_) {
+        return .None
+    }
+    let .Some(sel) = nv.select else { return .None }
+    let shown_key: str = trimmed_number_key(nv.shown)
+    let order: Vec<u64> = []
+    for i in 0u64..keys.len() {
+        if parse_number_literal(keys[i]) is .Some(parsed) {
+            if trimmed_number_key(parsed) == shown_key {
+                order.push(i)
+            }
+        }
+    }
+    let kind: bintl.PluralKind = match sel {
+        .Exact => return .Some(order)
+        .Plural => .Cardinal
+        .Ordinal => .Ordinal
+    }
+    let rules: bintl.PluralRules = bintl.PluralRules.new(nv.locale, kind)
+    let cat: str = rules.category(nv.shown).as_str()
+    for i in 0u64..keys.len() {
+        if keys[i] == cat {
+            order.push(i)
+            break
+        }
+    }
+    .Some(order)
+}
+
+/// Evaluates one of the 5 built-in numeric MF2 functions.
+pub fn eval_number_function(
+    kind: NumberFunctionKind,
+    mut ctx: FunctionContext,
+    operand: Option<Value>,
+    options: Options,
+) -> NumberValue needs { CustomFunctions } fails { FunctionError } {
+    let locale: bintl.Locale = ctx.locale()
+    let prev: Option<NumberValue> = match operand {
+        .Some(.Resolved(.Number(nv))) => .Some(nv.clone())
+        _ => .None
+    }
+    let number: bintl.Number = bintl.Number.from_i64(0i64)
+    let formatting: bintl.NumberOptions = bintl.NumberOptions.default()
+    let select: Option<NumberSelect> = .Some(.Plural)
+
+    match prev {
+        .Some(previous) => {
+            if previous.select_set {
+                select = .None
+                if !options.is_literal("select") {
+                    ctx.report(FunctionError.bad_option("select", "a literal on this expression"))
+                }
+            } else {
+                select = previous.select
+            }
+            number = previous.operand.clone()
+            formatting = previous.options.clone()
+        }
+        .None => {
+            let .Some(op) = operand else {
+                fail .BadOperand("a numeric function needs an operand")
+            }
+            number = match op {
+                .Number(n) => n.clone()
+                .String(text) => parse_literal_number(text)?
+                .Resolved(.Text(text)) => parse_literal_number(text)?
+                .Resolved(_) => fail .BadOperand("the operand is not a number")
+                .DateTime(_) => fail .BadOperand("a date is not a number")
+            }
+        }
+    }
+
+    match kind {
+        .Number => {
+            if options.text("style") is .Some(style) {
+                match style {
+                    "decimal" => formatting.style = .Decimal
+                    "percent" => formatting.style = .Percent
+                    "currency" => formatting.style = .Currency(resolve_currency_code(options, formatting)?)
+                    _ => ctx.report(FunctionError.bad_option("style", "decimal, percent or currency"))
+                }
+            }
+        }
+        .Integer => {
+            formatting.style = .Decimal
+            formatting.minimum_fraction_digits = .Some(0u8)
+            formatting.maximum_fraction_digits = .Some(0u8)
+        }
+        .Offset => {
+            number = apply_offset(number, options)?
+        }
+        .Percent => {
+            formatting.style = .Percent
+        }
+        .Currency => {
+            formatting.style = .Currency(resolve_currency_code(options, formatting)?)
+        }
+    }
+
+    if kind != .Integer && kind != .Offset {
+        if parse_digits_option(mut ctx, options, "minimumFractionDigits") is .Some(d) {
+            formatting.minimum_fraction_digits = .Some(d)
+        }
+        if parse_digits_option(mut ctx, options, "maximumFractionDigits") is .Some(d) {
+            formatting.maximum_fraction_digits = .Some(d)
+        }
+    }
+    if kind != .Offset {
+        if parse_digits_option(mut ctx, options, "minimumIntegerDigits") is .Some(d) {
+            formatting.minimum_integer_digits = d
+        }
+        if options.text("useGrouping") is .Some(grouping) {
+            match grouping {
+                "auto" => formatting.grouping = .Auto
+                "always" => formatting.grouping = .Always
+                "never" | "false" => formatting.grouping = .Never
+                "min2" => formatting.grouping = .Min2
+                _ => ctx.report(FunctionError.bad_option("useGrouping", "auto, always, never or min2"))
+            }
+        }
+        if options.text("signDisplay") is .Some(sign) {
+            match sign {
+                "auto" => formatting.sign_display = .Auto
+                "always" => formatting.sign_display = .Always
+                "exceptZero" => formatting.sign_display = .ExceptZero
+                "negative" => formatting.sign_display = .Negative
+                "never" => formatting.sign_display = .Never
+                _ => ctx.report(FunctionError.bad_option("signDisplay", "auto, always, exceptZero, negative or never"))
+            }
+        }
+    }
+
+    let select_set: bool = false
+    if kind != .Offset {
+        if options.text("select") is .Some(mode) {
+            if !options.is_literal("select") {
+                ctx.report(FunctionError.bad_option("select", "a literal, not a variable"))
+                select = .None
+            } else {
+                match mode {
+                    "plural" => select = .Some(.Plural)
+                    "ordinal" => select = .Some(.Ordinal)
+                    "exact" => select = .Some(.Exact)
+                    _ => ctx.report(FunctionError.bad_option("select", "plural, ordinal or exact"))
+                }
+                select_set = true
+            }
+        }
+    }
+
+    let formatter: bintl.NumberFormatter = match (try bintl.NumberFormatter.new(locale, formatting)) {
+        .Ok(f) => f
+        .Err(err) => fail .Failed(err.to_str())
+    }
+    let shown: bintl.Number = formatter.resolve(number)
+    let text: str = formatter.format(number)
+    NumberValue {
+        locale: locale
+        operand: number
+        options: formatting
+        select: select
+        select_set: select_set
+        shown: shown
+        text: text
+    }
+}
+
+priv fn resolve_currency_code(options: Options, formatting: bintl.NumberOptions) -> str needs { CustomFunctions } fails { FunctionError } {
+    match options.text("currency") {
+        .Some(code) => {
+            if code.len() == 3u64 && all_ascii_alpha_str(code) {
+                code
+            } else {
+                fail FunctionError.bad_option("currency", "an ISO 4217 code such as EUR")
+            }
+        }
+        .None => match formatting.style {
+            .Currency(existing) => existing.clone()
+            _ => fail .BadOperand("a currency needs the `currency` option")
+        }
+    }
+}
+
+priv fn all_ascii_alpha_str(s: str) -> bool {
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_alpha(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_digits_option(mut ctx: FunctionContext, options: Options, name: str) -> Option<u8> needs { CustomFunctions } {
+    let .Some(text) = options.text(name) else { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    match parsed {
+        .Some(n) if n <= 100u64 => .Some(n.to_u8())
+        _ => {
+            ctx.report(FunctionError.bad_option(name, "an integer from 0 to 100"))
+            .None
+        }
+    }
+}
+
+priv fn parse_offset_amount(options: Options, name: str) -> Option<u64> needs { CustomFunctions } fails { FunctionError } {
+    let .Some(text) = options.text(name) else { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    match parsed {
+        .Some(n) => .Some(n)
+        .None => fail FunctionError.bad_option(name, "a non-negative integer")
+    }
+}
+
+priv fn apply_offset(number: bintl.Number, options: Options) -> bintl.Number needs { CustomFunctions } fails { FunctionError } {
+    let add_opt: Option<u64> = parse_offset_amount(options, "add")?
+    let sub_opt: Option<u64> = parse_offset_amount(options, "subtract")?
+    let is_add: bool = false
+    let delta: u64 = 0u64
+    match add_opt {
+        .Some(a) => match sub_opt {
+            .None => {
+                is_add = true
+                delta = a
+            }
+            .Some(_) => fail FunctionError.bad_option("add", "exactly one of `add` and `subtract`")
+        }
+        .None => match sub_opt {
+            .Some(s) => {
+                is_add = false
+                delta = s
+            }
+            .None => fail FunctionError.bad_option("add", "exactly one of `add` and `subtract`")
+        }
+    }
+    let result_text: str = add_integer_to_decimal_str(number.to_str(), delta, is_add)
+    match (try bintl.Number.parse(result_text)) {
+        .Ok(n) => n
+        .Err(_) => fail .BadOperand("the sum is out of range")
+    }
+}
+
+priv fn add_integer_to_decimal_str(decimal: str, delta: u64, delta_positive: bool) -> str {
+    if delta == 0u64 {
+        return decimal.clone()
+    }
+    let start: u64 = 0u64
+    let num_neg: bool = false
+    if !decimal.is_empty() {
+        let first: u8 = decimal.byte(0u64)
+        if first == '-' {
+            num_neg = true
+            start = 1u64
+        } else if first == '+' {
+            start = 1u64
+        }
+    }
+    let dot_pos: Option<u64> = .None
+    for i in start..decimal.len() {
+        if decimal.byte(i) == '.' {
+            dot_pos = .Some(i)
+            break
+        }
+    }
+    let int_end: u64 = dot_pos ?? decimal.len()
+    let int_part: str = slice_ascii_range(decimal, start, int_end)
+    let frac_part: str = match dot_pos {
+        .Some(dp) => slice_ascii_range(decimal, dp + 1u64, decimal.len())
+        .None => ""
+    }
+    let delta_str: str = std.text.show<u64>(delta)
+    let same_sign: bool = (!num_neg && delta_positive) || (num_neg && !delta_positive)
+    let out_neg: bool = false
+    let out_int: str = "0"
+    let out_frac: str = frac_part.clone()
+
+    if same_sign {
+        out_neg = num_neg
+        out_int = add_unsigned_dec(int_part, delta_str)
+    } else {
+        let cmp: i32 = cmp_unsigned_dec(int_part, delta_str)
+        let frac_nonzero: bool = has_nonzero_digit(frac_part)
+        if !frac_nonzero {
+            if cmp == 0i32 {
+                out_neg = false
+                out_int = "0"
+            } else if cmp > 0i32 {
+                out_neg = num_neg
+                out_int = sub_unsigned_dec(int_part, delta_str)
+            } else {
+                out_neg = !delta_positive
+                out_int = sub_unsigned_dec(delta_str, int_part)
+            }
+        } else if cmp >= 0i32 {
+            out_neg = num_neg
+            out_int = sub_unsigned_dec(int_part, delta_str)
+        } else {
+            out_neg = !delta_positive
+            let diff: str = sub_unsigned_dec(delta_str, int_part)
+            out_int = sub_unsigned_dec(diff, "1")
+            out_frac = complement_fraction(frac_part)
+        }
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if out_neg && (out_int != "0" || has_nonzero_digit(out_frac)) {
+        out.push_byte('-')
+    }
+    out.push_str(out_int)
+    if !out_frac.is_empty() {
+        out.push_byte('.')
+        out.push_str(out_frac)
+    }
+    out.into_str() catch { std.Malformed { .. } => "0" }
+}
+
+priv fn has_nonzero_digit(s: str) -> bool {
+    for i in 0u64..s.len() {
+        if s.byte(i) != '0' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn strip_leading_zeros(s: str) -> str {
+    let i: u64 = 0u64
+    while i + 1u64 < s.len() && s.byte(i) == '0' {
+        i += 1u64
+    }
+    slice_ascii_range(s, i, s.len())
+}
+
+priv fn cmp_unsigned_dec(a_raw: str, b_raw: str) -> i32 {
+    let a: str = strip_leading_zeros(a_raw)
+    let b: str = strip_leading_zeros(b_raw)
+    if a.len() < b.len() { return -1i32 }
+    if a.len() > b.len() { return 1i32 }
+    for i in 0u64..a.len() {
+        let ba: u8 = a.byte(i)
+        let bb: u8 = b.byte(i)
+        if ba < bb { return -1i32 }
+        if ba > bb { return 1i32 }
+    }
+    0i32
+}
+
+priv fn reverse_bytes_to_str(rev: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(rev.len())
+    let i: u64 = rev.len()
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(rev[i])
+    }
+    let s: str = out.into_str() catch { std.Malformed { .. } => "0" }
+    strip_leading_zeros(s)
+}
+
+priv fn add_unsigned_dec(a: str, b: str) -> str {
+    let ia: u64 = a.len()
+    let ib: u64 = b.len()
+    let carry: u8 = 0u8
+    let rev: Vec<u8> = []
+    while ia > 0u64 || ib > 0u64 || carry > 0u8 {
+        let da: u8 = if ia > 0u64 {
+            ia -= 1u64
+            a.byte(ia) - '0'
+        } else {
+            0u8
+        }
+        let db: u8 = if ib > 0u64 {
+            ib -= 1u64
+            b.byte(ib) - '0'
+        } else {
+            0u8
+        }
+        let sum: u8 = da + db + carry
+        rev.push('0' + (sum % 10u8))
+        carry = sum / 10u8
+    }
+    reverse_bytes_to_str(rev)
+}
+
+/// Computes `a - b` assuming `a >= b`.
+priv fn sub_unsigned_dec(a: str, b: str) -> str {
+    let ia: u64 = a.len()
+    let ib: u64 = b.len()
+    let borrow: i8 = 0i8
+    let rev: Vec<u8> = []
+    while ia > 0u64 {
+        ia -= 1u64
+        let da: i8 = (a.byte(ia) - '0').to_i8()
+        let db: i8 = if ib > 0u64 {
+            ib -= 1u64
+            (b.byte(ib) - '0').to_i8()
+        } else {
+            0i8
+        }
+        let diff: i8 = da - db - borrow
+        if diff < 0i8 {
+            diff += 10i8
+            borrow = 1i8
+        } else {
+            borrow = 0i8
+        }
+        let zero_b: u8 = '0'
+        rev.push((zero_b.to_i8() + diff).to_u8())
+    }
+    reverse_bytes_to_str(rev)
+}
+
+/// Computes `10^frac.len() - frac` zero-padded to `frac.len()`, assuming `frac` has a non-zero digit.
+priv fn complement_fraction(frac: str) -> str {
+    let n: u64 = frac.len()
+    let rev: Vec<u8> = []
+    let saw_nonzero: bool = false
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        let d: u8 = frac.byte(i) - '0'
+        let out_d: u8 = if !saw_nonzero {
+            if d == 0u8 {
+                0u8
+            } else {
+                saw_nonzero = true
+                10u8 - d
+            }
+        } else {
+            9u8 - d
+        }
+        rev.push('0' + out_d)
+    }
+    let digits: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let j: u64 = rev.len()
+    while j > 0u64 {
+        j -= 1u64
+        digits.push_byte(rev[j])
+    }
+    digits.into_str_lossy()
+}
+
+priv fn parse_literal_number(text: str) -> bintl.Number fails { FunctionError } {
+    let .Some(num) = parse_number_literal(text) else {
+        fail .BadOperand("`$text` is not a number")
+    }
+    num
+}
+
+/// `number` without trailing fraction zeros or a sign on zero, for comparing with MF2 keys.
+priv fn trimmed_number_key(number: bintl.Number) -> str {
+    let raw: str = number.to_str()
+    let has_dot: bool = for i in 0u64..raw.len() {
+        if raw.byte(i) == '.' {
+            break true
+        }
+    } else {
+        false
+    }
+    let end: u64 = raw.len()
+    if has_dot {
+        while end > 0u64 && raw.byte(end - 1u64) == '0' {
+            end -= 1u64
+        }
+        if end > 0u64 && raw.byte(end - 1u64) == '.' {
+            end -= 1u64
+        }
+    }
+    let start: u64 = if end > 0u64 && raw.byte(0u64) == '+' { 1u64 } else { 0u64 }
+    let trimmed: str = slice_ascii_range(raw, start, end)
+    if trimmed == "-0" || trimmed.is_empty() {
+        "0"
+    } else {
+        trimmed
+    }
+}
+
+priv fn slice_ascii_range(s: str, start: u64, end: u64) -> str {
+    if end <= start {
+        return ""
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end - start)
+    out.push_str_range(s, start, end - start)
+    out.into_str_lossy()
+}
+
+/// Parses MessageFormat 2's JSON-compatible `number-literal`.
+pub fn parse_number_literal(text: str) -> Option<bintl.Number> {
+    let len: u64 = text.len()
+    if len == 0u64 {
+        return .None
+    }
+    let i: u64 = if text.byte(0u64) == '-' { 1u64 } else { 0u64 }
+    let int_start: u64 = i
+    while i < len && std.text.is_ascii_digit(text.byte(i)) {
+        i += 1u64
+    }
+    let int_len: u64 = i - int_start
+    if int_len == 0u64 || (int_len > 1u64 && text.byte(int_start) == '0') {
+        return .None
+    }
+    if i < len && text.byte(i) == '.' {
+        i += 1u64
+        let frac_start: u64 = i
+        while i < len && std.text.is_ascii_digit(text.byte(i)) {
+            i += 1u64
+        }
+        if i == frac_start {
+            return .None
+        }
+    }
+    let mantissa: str = slice_ascii_range(text, 0u64, i)
+    let exponent: i32 = 0i32
+    if i < len && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        i += 1u64
+        let neg_exp: bool = false
+        if i < len && (text.byte(i) == '-' || text.byte(i) == '+') {
+            neg_exp = text.byte(i) == '-'
+            i += 1u64
+        }
+        let exp_start: u64 = i
+        while i < len && std.text.is_ascii_digit(text.byte(i)) {
+            i += 1u64
+        }
+        if i == exp_start {
+            return .None
+        }
+        let exp_str: str = slice_ascii_range(text, exp_start, i)
+        let exp_u64_opt: Option<u64> = try std.num.parse_u64(exp_str)
+        let .Some(exp_u64) = exp_u64_opt else { return .None }
+        if exp_u64 > 1000u64 {
+            return .None
+        }
+        exponent = exp_u64.to_i32()
+        if neg_exp {
+            exponent = -exponent
+        }
+    }
+    if i != len {
+        return .None
+    }
+    let shifted: str = shift_decimal_exponent(mantissa, exponent)
+    (try bintl.Number.parse(shifted)).ok()
+}
+
+priv fn shift_decimal_exponent(mantissa: str, exponent: i32) -> str {
+    if exponent == 0i32 {
+        return mantissa.clone()
+    }
+    let is_neg: bool = mantissa.starts_with("-")
+    let unsigned: str = if is_neg {
+        slice_ascii_range(mantissa, 1u64, mantissa.len())
+    } else {
+        mantissa.clone()
+    }
+    let dot_pos: Option<u64> = .None
+    for i in 0u64..unsigned.len() {
+        if unsigned.byte(i) == '.' {
+            dot_pos = .Some(i)
+            break
+        }
+    }
+    let int_part: str = match dot_pos {
+        .Some(dp) => slice_ascii_range(unsigned, 0u64, dp)
+        .None => unsigned.clone()
+    }
+    let frac_part: str = match dot_pos {
+        .Some(dp) => slice_ascii_range(unsigned, dp + 1u64, unsigned.len())
+        .None => ""
+    }
+    let digits: str = "$int_part$frac_part"
+    let point: i64 = int_part.len().to_i64() + exponent.to_i64()
+    let raw_out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if point <= 0i64 {
+        raw_out.push_str("0.")
+        let zeros: u64 = (-point).to_u64()
+        for _ in 0u64..zeros {
+            raw_out.push_byte('0')
+        }
+        raw_out.push_str(digits)
+    } else if point.to_u64() >= digits.len() {
+        raw_out.push_str(digits)
+        let zeros: u64 = point.to_u64() - digits.len()
+        for _ in 0u64..zeros {
+            raw_out.push_byte('0')
+        }
+    } else {
+        let p: u64 = point.to_u64()
+        raw_out.push_str_range(digits, 0u64, p)
+        raw_out.push_byte('.')
+        raw_out.push_str_range(digits, p, digits.len() - p)
+    }
+    let body: str = raw_out.into_str() catch { std.Malformed { .. } => "0" }
+    let trim_start: u64 = 0u64
+    while trim_start < body.len() && body.byte(trim_start) == '0' {
+        trim_start += 1u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if is_neg {
+        out.push_byte('-')
+    }
+    if trim_start == body.len() || body.byte(trim_start) == '.' {
+        out.push_byte('0')
+    }
+    out.push_str_range(body, trim_start, body.len() - trim_start)
+    out.into_str() catch { std.Malformed { .. } => "0" }
+}

@@ -1,0 +1,290 @@
+namespace bi18n
+
+/// A parsed MessageFormat 2 message: declarations followed by a pattern or matcher.
+@derive(Eq)
+pub struct MessageSyntax {
+    /// `.input` and `.local` declarations, in source order.
+    pub declarations: Vec<Declaration>
+    /// What the message formats to.
+    pub body: Body
+}
+
+/// A declaration in a complex message.
+@derive(Eq)
+pub enum Declaration {
+    /// `.input {$name ...}`: an annotated external argument.
+    Input {
+        /// The argument's name, without `$`.
+        name: str
+        /// The expression, whose operand is `$name`.
+        expression: Expression
+    }
+    /// `.local $name = {...}`: a derived variable.
+    Local {
+        /// The variable's name, without `$`.
+        name: str
+        /// The expression bound to `$name`.
+        expression: Expression
+    }
+}
+
+/// Returns the declared variable's name without `$`.
+pub fn Declaration.name(decl: Declaration) -> str {
+    match decl {
+        .Input { name, .. } => name.clone()
+        .Local { name, .. } => name.clone()
+    }
+}
+
+/// Returns the declared variable's expression.
+pub fn Declaration.expression(decl: Declaration) -> Expression {
+    match decl {
+        .Input { expression, .. } => expression.clone()
+        .Local { expression, .. } => expression.clone()
+    }
+}
+
+/// A message's body: a single pattern or a `.match` selector block.
+@derive(Eq)
+pub enum Body {
+    /// One pattern: a simple message, or a complex message's quoted pattern.
+    Pattern(Vec<PatternPart>)
+    /// `.match $a $b` and its variants.
+    Matcher(Matcher)
+}
+
+/// `.match` with its selector variable names and variants.
+@derive(Eq)
+pub struct Matcher {
+    /// The selected variables' names, without `$`.
+    pub selectors: Vec<str>
+    /// The variants, in source order.
+    pub variants: Vec<Variant>
+}
+
+/// One variant of a matcher: one key per selector and its pattern.
+@derive(Eq)
+pub struct Variant {
+    /// The keys, one per selector.
+    pub keys: Vec<Key>
+    /// The pattern formatted when this variant matches.
+    pub pattern: Vec<PatternPart>
+}
+
+/// A variant key.
+@derive(Eq)
+pub enum Key {
+    /// A literal key, such as `one` or `|1.5|`.
+    Literal(str)
+    /// `*`, which matches anything.
+    CatchAll
+}
+
+/// A piece of a pattern.
+@derive(Eq)
+pub enum PatternPart {
+    /// Literal text with escapes resolved.
+    Text(str)
+    /// A placeholder `{...}` that formats a value.
+    Expression(Expression)
+    /// A markup placeholder: `{#b}`, `{/b}`, or `{#img/}`.
+    Markup(Markup)
+}
+
+/// An expression: an operand, a function annotation, or both, plus optional attributes.
+@derive(Eq)
+pub struct Expression {
+    /// A literal or a variable.
+    pub operand: Option<Operand>
+    /// `:name option=value ...`.
+    pub function: Option<FunctionRef>
+    /// `@name` or `@name=value` attributes.
+    pub attributes: Vec<Attribute>
+}
+
+/// A literal or a variable operand.
+@derive(Eq)
+pub enum Operand {
+    /// A literal's value with quotes and escapes resolved.
+    Literal(str)
+    /// A variable's name, without `$`.
+    Variable(str)
+}
+
+/// A function annotation `:name option=value ...`.
+@derive(Eq)
+pub struct FunctionRef {
+    /// The function's name, including its namespace prefix if present.
+    pub name: str
+    /// Options in source order.
+    pub options: Vec<FunctionOption>
+}
+
+/// A function or markup option `name=value`.
+@derive(Eq)
+pub struct FunctionOption {
+    /// The option's name.
+    pub name: str
+    /// Literal or variable option value.
+    pub value: Operand
+}
+
+/// What a markup placeholder does.
+@derive(Copy, Eq)
+pub enum MarkupKind {
+    /// `{#b}`.
+    Open
+    /// `{#img/}`.
+    Standalone
+    /// `{/b}`.
+    Close
+}
+
+/// A markup placeholder.
+@derive(Eq)
+pub struct Markup {
+    /// Open, standalone, or close.
+    pub kind: MarkupKind
+    /// Its name, such as `b` or `html:img`.
+    pub name: str
+    /// Its options.
+    pub options: Vec<FunctionOption>
+    /// Its attributes.
+    pub attributes: Vec<Attribute>
+}
+
+/// An attribute `@name` or `@name=value`.
+@derive(Eq)
+pub struct Attribute {
+    /// The attribute's name.
+    pub name: str
+    /// Its literal value, if present.
+    pub value: Option<str>
+}
+
+/// A rule of MessageFormat 2's data model that a message breaks.
+@derive(Eq)
+pub enum DataModelError {
+    /// A variant has more or fewer keys than the matcher has selectors.
+    VariantKeyMismatch
+    /// No variant has only `*` keys.
+    MissingFallbackVariant
+    /// A selected variable has no function annotation.
+    MissingSelectorAnnotation(str)
+    /// A variable is declared twice, or after an earlier declaration used it.
+    DuplicateDeclaration(str)
+    /// A function or markup specifies an option more than once.
+    DuplicateOptionName(str)
+    /// Two variants have the same normalized keys.
+    DuplicateVariant
+}
+
+/// Formats a `DataModelError` as human-readable text.
+pub fn DataModelError.to_str(err: DataModelError) -> str {
+    match err {
+        .VariantKeyMismatch => "a variant's keys do not match the selectors"
+        .MissingFallbackVariant => "no variant has only `*` keys"
+        .MissingSelectorAnnotation(name) => "the selector `$$$name` has no function annotation"
+        .DuplicateDeclaration(name) => "`$$$name` is declared twice"
+        .DuplicateOptionName(name) => "the option `$name` is given twice"
+        .DuplicateVariant => "two variants have the same keys"
+    }
+}
+
+impl std.Show for DataModelError {
+    pub fn show(err: DataModelError, mut out: str) {
+        out.push(err.to_str())
+    }
+}
+
+/// A message's text that fails MessageFormat 2 syntax or data-model validation.
+@derive(Eq)
+pub enum ParseError {
+    /// Syntax error at UTF-8 byte `offset`.
+    Syntax {
+        /// Byte offset in the message source.
+        offset: u64
+        /// Description of what was expected.
+        expected: str
+    }
+    /// Data-model validation error.
+    DataModel(DataModelError)
+}
+
+/// Formats a `ParseError` as human-readable text.
+pub fn ParseError.to_str(err: ParseError) -> str {
+    match err {
+        .Syntax { offset, expected } => "syntax error at byte $offset: expected $expected"
+        .DataModel(dm) => dm.to_str()
+    }
+}
+
+impl std.Show for ParseError {
+    pub fn show(err: ParseError, mut out: str) {
+        out.push(err.to_str())
+    }
+}
+
+/// Returns the sorted unique names of arguments read by `msg` (without `$`), excluding `.local`s.
+pub fn MessageSyntax.arguments(msg: MessageSyntax) -> Vec<str> needs { Normalizer } {
+    let referenced: Set<str> = Set.new<str>()
+    let locals: Set<str> = Set.new<str>()
+    for decl in msg.declarations {
+        match decl {
+            .Input { name, expression } => {
+                referenced.insert(Normalizer.normalize(name))
+                collect_expression_vars(expression, mut referenced)
+            }
+            .Local { name, expression } => {
+                locals.insert(Normalizer.normalize(name))
+                collect_expression_vars(expression, mut referenced)
+            }
+        }
+    }
+    match msg.body {
+        .Pattern(pattern) => collect_pattern_vars(pattern, mut referenced)
+        .Matcher(matcher) => {
+            for sel in matcher.selectors {
+                referenced.insert(Normalizer.normalize(sel))
+            }
+            for variant in matcher.variants {
+                collect_pattern_vars(variant.pattern, mut referenced)
+            }
+        }
+    }
+    let out: Vec<str> = Vec.new<str>()
+    for name in referenced.items_view() {
+        if !locals.contains(name) {
+            out.push(name.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn collect_pattern_vars(pattern: [PatternPart], mut names: Set<str>) needs { Normalizer } {
+    for part in pattern {
+        match part {
+            .Text(_) => ()
+            .Expression(expr) => collect_expression_vars(expr, mut names)
+            .Markup(markup) => collect_option_vars(markup.options, mut names)
+        }
+    }
+}
+
+priv fn collect_expression_vars(expr: Expression, mut names: Set<str>) needs { Normalizer } {
+    if expr.operand is .Some(.Variable(name)) {
+        names.insert(Normalizer.normalize(name))
+    }
+    if expr.function is .Some(func) {
+        collect_option_vars(func.options, mut names)
+    }
+}
+
+priv fn collect_option_vars(options: [FunctionOption], mut names: Set<str>) needs { Normalizer } {
+    for opt in options {
+        if opt.value is .Variable(name) {
+            names.insert(Normalizer.normalize(name))
+        }
+    }
+}

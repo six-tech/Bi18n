@@ -1,0 +1,123 @@
+namespace bi18n
+
+priv fn macros_translator() -> Translator needs { Normalizer } fails { bintl.IntlError, LoadError } {
+    let en: Bundle = Bundle.new(bintl.parse_locale("en")?)
+    en.add_json(
+        r#"{"hello": "Hello, {$name}!", "items": ".input {$count :number}\n.match $count\none {{One item}}\n* {{{$count} items}}", "profile": { "id": "User {$user-id} is {$type}." }, "due": "Due {$when :date length=long}."}"#,
+    )?
+    let tr: Translator = Translator.new(bintl.parse_locale("en")?)
+    tr.add_bundle(en)
+    tr
+}
+
+test "args_keep_their_types" {
+    provide { IdentityNormalizer } {
+        let when: bintl.DateTime = bintl.DateTime.date(2026i32, 10u8, 27u8)?
+        let price: bintl.Number = bintl.Number.parse("19.99")?
+        let a: Args = args([
+            arg_str("name", "Ana"),
+            arg_i64("count", 3i64),
+            arg_f64("ratio", 0.25),
+            arg_num("price", price),
+            arg_dt("when", when),
+            ("user-id", Value.from_u64(42u64)),
+            arg_str("type", "admin"),
+        ])
+        assert a.get("name") == .Some(.String("Ana"))
+        assert a.get("count") == .Some(Value.from_i64(3i64))
+        assert a.get("ratio") == .Some(Value.from_f64(0.25))
+        assert a.get("price") == .Some(.Number(bintl.Number.parse("19.99")?))
+        assert a.get("when") == .Some(.DateTime(when))
+        assert a.get("user-id") == .Some(Value.from_u64(42u64))
+        assert a.get("type") == .Some(.String("admin"))
+        assert a.len() == 7u64
+    }
+}
+
+test "args_is_the_builder_it_replaces" {
+    provide { IdentityNormalizer } {
+        assert args([]) == Args.new()
+        assert args([arg_str("name", "Ana"), arg_i64("count", 3i64)])
+            == Args.new().with_str("name", "Ana").with_i64("count", 3i64)
+        assert args([arg_i64("count", 1i64), arg_i64("count", 2i64)])
+            == Args.new().with_i64("count", 2i64)
+        let pre: Args = args([arg_i64("čćđšž", 1i64)])
+        assert pre.get("čćđšž") == .Some(Value.from_i64(1i64))
+    }
+}
+
+test "args_values_are_expressions" {
+    provide { IdentityNormalizer } {
+        let items: Vec<str> = ["a", "b", "c"]
+        let user: (str, i64) = ("Ana", 7i64)
+        let a: Args = args([
+            arg_i64("count", items.len().to_i64()),
+            arg_str("name", user.0),
+            arg_i64("total", if user.1 > 5i64 { 5i64 } else { 0i64 }),
+        ])
+        assert a.get("count") == .Some(Value.from_i64(3i64))
+        assert a.get("name") == .Some(.String("Ana"))
+        assert a.get("total") == .Some(Value.from_i64(5i64))
+    }
+}
+
+test "t_formats_with_a_translator" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = macros_translator()?
+        assert t(tr, "hello", [arg_str("name", "Ana")]) == "Hello, Ana!"
+        assert t(tr, "hello", [arg_str("name", "Iva")]) == "Hello, Iva!"
+        assert t(tr, "items", [arg_i64("count", 1i64)]) == "One item"
+        assert t(tr, "items", [arg_i64("count", 1200i64)]) == "1,200 items"
+        assert t(tr, "profile.id", [arg_i64("user-id", 7i64), arg_str("type", "an admin")]) == "User 7 is an admin."
+        assert t(tr, "due", [arg_dt("when", bintl.DateTime.date(2026i32, 10u8, 27u8)?)]) == "Due October 27, 2026."
+        assert t0(tr, "missing") == "missing"
+        assert t0(tr, "hello") == r"Hello, {$name}!"
+        let section: str = "profile"
+        assert t(tr, "$section.id", [arg_i64("user-id", 1i64), arg_str("type", "new")]) == "User 1 is new."
+    }
+}
+
+test "t_takes_borrowed_and_helper_forms" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = macros_translator()?
+        let a: Args = args([arg_i64("count", 2i64)])
+        assert t_args(tr, "items", a) == "2 items"
+        tr.set_locale(bintl.parse_locale("en-IN")?)
+        assert t(tr, "items", [arg_i64("count", 120000i64)]) == "1,20,000 items"
+    }
+}
+
+priv service I18nService {
+    fn translate(id: str, a: Args) -> str
+}
+
+priv layer AppI18n(tr: Translator): I18nService needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    pub fn translate(id: str, a: Args) -> str {
+        tr.format(id, a)
+    }
+}
+
+priv fn greet_via_service() -> str needs { I18nService, Normalizer } {
+    I18nService.translate("hello", args([arg_str("name", "Iva")]))
+}
+
+test "t_takes_a_frameworks_service" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = macros_translator()?
+        provide { AppI18n(tr) } {
+            assert I18nService.translate("hello", args([arg_str("name", "Ana")])) == "Hello, Ana!"
+            assert I18nService.translate("items", args([arg_i64("count", 5i64)])) == "5 items"
+            assert greet_via_service() == "Hello, Iva!"
+        }
+    }
+}
+
+test "doctest_args_and_t" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = macros_translator()?
+        assert t(tr, "hello", [arg_str("name", "Ana")]) == "Hello, Ana!"
+        assert t(tr, "items", [arg_i64("count", 1i64)]) == "One item"
+        assert t(tr, "items", [arg_i64("count", 1200i64)]) == "1,200 items"
+        assert t0(tr, "missing") == "missing"
+    }
+}

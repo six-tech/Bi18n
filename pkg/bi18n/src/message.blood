@@ -1,0 +1,674 @@
+namespace bi18n
+
+/// A parsed and validated MessageFormat 2 message ready for formatting.
+@derive(Eq)
+pub struct Message {
+    priv source: str
+    priv syntax: MessageSyntax
+}
+
+/// Parses `source` and validates it against the MF2 data model.
+pub fn Message.parse(source: str) -> Message needs { Normalizer } fails { ParseError } {
+    Message {
+        source: source.clone()
+        syntax: parse_syntax(source)?
+    }
+}
+
+/// Returns the original message source string.
+pub fn Message.source(msg: Message) -> str {
+    msg.source.clone()
+}
+
+/// Returns the parsed MF2 syntax tree.
+pub fn Message.syntax(msg: Message) -> MessageSyntax {
+    msg.syntax.clone()
+}
+
+/// Returns sorted unique argument names read by `msg` (without `$`).
+pub fn Message.arguments(msg: Message) -> Vec<str> needs { Normalizer } {
+    msg.syntax.arguments()
+}
+
+/// Formats `msg` for `locale` with default no bidi isolation (non-aborting).
+pub fn Message.format(msg: Message, locale: bintl.Locale, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    MessageFormatter.new(locale).format(msg, args).text
+}
+
+/// How placeholders are bidi-isolated in mixed-direction text.
+@derive(Copy, Eq)
+pub enum BidiIsolation {
+    /// Placeholders are inserted unchanged.
+    None
+    /// MF2 default strategy: wraps values of differing or unknown direction in isolates.
+    Default
+}
+
+/// A piece of a formatted message for UIs rendering markup or styled values.
+@derive(Eq)
+pub enum Part {
+    /// Literal pattern text.
+    Text(str)
+    /// A placeholder's formatted value.
+    Value {
+        /// Function name if annotated, else `.None`.
+        function: Option<str>
+        /// Formatted (and possibly isolated) text.
+        text: str
+    }
+    /// A placeholder that could not resolve, without outer braces (e.g. `"$name"`).
+    Fallback(str)
+    /// A markup placeholder.
+    Markup {
+        /// Open, standalone, or close.
+        kind: MarkupKind
+        /// Markup name (e.g. `"b"`, `"link"`).
+        name: str
+        /// Resolved non-`u:` options in source order.
+        options: Vec<(str, Value)>
+    }
+}
+
+/// Runtime error collected while formatting; formatting always continues with fallbacks.
+@derive(Eq)
+pub enum FormatError {
+    /// No argument or declaration exists for this variable name.
+    UnresolvedVariable(str)
+    /// No built-in or custom function has this name.
+    UnknownFunction(str)
+    /// Operand missing, invalid type, or fallback.
+    BadOperand {
+        /// Function name (or `#markup`).
+        function: str
+        /// Failure detail.
+        reason: str
+    }
+    /// Option value invalid (often ignored).
+    BadOption {
+        /// Function name (or `#markup`).
+        function: str
+        /// Option name.
+        option: str
+        /// Failure detail.
+        reason: str
+    }
+    /// Selector cannot match keys; only `*` matched it.
+    BadSelector(str)
+    /// Any other function failure.
+    Function {
+        /// Function name.
+        function: str
+        /// Failure detail.
+        reason: str
+    }
+}
+
+priv fn format_error_from_function(function: str, err: FunctionError) -> FormatError {
+    match err {
+        .BadOperand(reason) => .BadOperand { function: function.clone(), reason: reason.clone() }
+        .BadOption { option, reason } => .BadOption {
+            function: function.clone()
+            option: option.clone()
+            reason: reason.clone()
+        }
+        .Failed(reason) => .Function { function: function.clone(), reason: reason.clone() }
+    }
+}
+
+/// Formats a `FormatError` as human-readable text.
+pub fn FormatError.to_str(err: FormatError) -> str {
+    match err {
+        .UnresolvedVariable(name) => "unresolved variable `$$$name`"
+        .UnknownFunction(name) => "unknown function `:$name`"
+        .BadOperand { function, reason } => "`$function`: bad operand: $reason"
+        .BadOption { function, option, reason } => "`$function`: bad option `$option`: $reason"
+        .BadSelector(name) => "`$$$name` cannot select a variant"
+        .Function { function, reason } => "`$function`: $reason"
+    }
+}
+
+impl std.Show for FormatError {
+    pub fn show(err: FormatError, mut out: str) {
+        out.push(err.to_str())
+    }
+}
+
+/// A formatted message plus all runtime errors encountered (empty when clean).
+@derive(Eq)
+pub struct Formatted<T> {
+    pub text: T
+    pub errors: Vec<FormatError>
+}
+
+/// Formats MF2 messages for a specific locale and bidi isolation strategy.
+@derive(Eq)
+pub struct MessageFormatter {
+    priv locale: bintl.Locale
+    priv bidi: BidiIsolation
+}
+
+/// Creates a formatter for `locale` with `BidiIsolation.None`.
+pub fn MessageFormatter.new(locale: bintl.Locale) -> MessageFormatter {
+    MessageFormatter {
+        locale: locale.clone()
+        bidi: .None
+    }
+}
+
+/// Returns this formatter with `bidi` isolation applied.
+pub fn MessageFormatter.with_bidi_isolation(move fmt: MessageFormatter, bidi: BidiIsolation) -> MessageFormatter {
+    fmt.bidi = bidi
+    fmt
+}
+
+/// Returns the formatter's locale.
+pub fn MessageFormatter.locale(fmt: MessageFormatter) -> bintl.Locale {
+    fmt.locale.clone()
+}
+
+/// Formats `msg` to text; markup leaves no text. Non-aborting.
+pub fn MessageFormatter.format(fmt: MessageFormatter, msg: Message, args: Args) -> Formatted<str> needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    let parts_res: Formatted<Vec<Part>> = fmt.format_to_parts(msg, args)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for part in parts_res.text {
+        match part {
+            .Text(piece) => out.push_str(piece)
+            .Value { text, .. } => out.push_str(text)
+            .Fallback(fb) => {
+                out.push_byte('{')
+                out.push_str(fb)
+                out.push_byte('}')
+            }
+            .Markup { .. } => ()
+        }
+    }
+    let text: str = out.into_str_lossy()
+    Formatted {
+        text: text
+        errors: parts_res.errors
+    }
+}
+
+/// Formats `msg` into structured `Part`s. Non-aborting.
+pub fn MessageFormatter.format_to_parts(fmt: MessageFormatter, msg: Message, args: Args) -> Formatted<Vec<Part>> needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    let run: FormatRun = FormatRun {
+        locale: fmt.locale.clone()
+        bidi: fmt.bidi
+        args: args.clone()
+        locals: Map.new<str, Resolution>()
+        errors: []
+    }
+    for decl in msg.syntax.declarations {
+        let res: Resolution = run.eval_expression(decl.expression())
+        run.locals.insert(decl.name(), res)
+    }
+    let pattern: Vec<PatternPart> = match msg.syntax.body {
+        .Pattern(pat) => pat
+        .Matcher(matcher) => run.select_pattern(matcher)
+    }
+    let parts: Vec<Part> = []
+    for part in pattern {
+        match part {
+            .Text(text) => parts.push(.Text(text.clone()))
+            .Expression(expr) => parts.push(run.eval_placeholder(expr))
+            .Markup(markup) => {
+                let _u: (ValueDirection, Option<bintl.Locale>) = run.eval_u_options("#${markup.name}", markup.options, true)
+                let resolved_opts: Vec<(str, Value)> = []
+                for opt in markup.options {
+                    if !opt.name.starts_with("u:") {
+                        if run.eval_option(opt.value) is .Some(pair) {
+                            resolved_opts.push((opt.name.clone(), pair.0))
+                        }
+                    }
+                }
+                parts.push(.Markup {
+                    kind: markup.kind
+                    name: markup.name.clone()
+                    options: resolved_opts
+                })
+            }
+        }
+    }
+    Formatted {
+        text: parts
+        errors: run.errors
+    }
+}
+
+@derive(Copy, Eq)
+priv enum ValueDirection {
+    Inherit
+    Ltr
+    Rtl
+    Auto
+}
+
+priv enum Resolution {
+    Value {
+        value: Value
+        function: Option<str>
+        direction: ValueDirection
+        shown_as: Option<str>
+    }
+    Fallback(str)
+}
+
+priv struct FormatRun {
+    locale: bintl.Locale
+    bidi: BidiIsolation
+    args: Args
+    locals: Map<str, Resolution>
+    errors: Vec<FormatError>
+}
+
+priv fn make_var_fallback(name: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('$')
+    out.push_str(name)
+    out.into_str_lossy()
+}
+
+priv fn FormatRun.eval_variable(mut run: FormatRun, name: str) -> Resolution needs { Normalizer } {
+    if run.locals.lookup(name) is .Some(local_res) {
+        return match local_res {
+            .Fallback(_) => .Fallback(make_var_fallback(name))
+            .Value { value, function, direction, shown_as } => .Value {
+                value: value
+                function: function
+                direction: direction
+                shown_as: match shown_as {
+                    .Some(_) => .Some(make_var_fallback(name))
+                    .None => .None
+                }
+            }
+        }
+    }
+    match run.args.get(name) {
+        .Some(val) => .Value {
+            value: val
+            function: .None
+            direction: .Inherit
+            shown_as: .None
+        }
+        .None => {
+            run.errors.push(.UnresolvedVariable(name.clone()))
+            .Fallback(make_var_fallback(name))
+        }
+    }
+}
+
+priv fn FormatRun.eval_option(mut run: FormatRun, operand: Operand) -> Option<(Value, bool)> needs { Normalizer } {
+    match operand {
+        .Literal(text) => .Some((.String(text.clone()), true))
+        .Variable(name) => match run.eval_variable(name) {
+            .Value { value, .. } => .Some((value, false))
+            .Fallback(_) => .None
+        }
+    }
+}
+
+priv fn FormatRun.eval_u_options(
+    mut run: FormatRun,
+    owner: str,
+    options: [FunctionOption],
+    is_markup: bool,
+) -> (ValueDirection, Option<bintl.Locale>) needs { Normalizer } {
+    let dir: ValueDirection = .Inherit
+    let loc_override: Option<bintl.Locale> = .None
+    for opt in options {
+        if !opt.name.starts_with("u:") {
+            continue
+        }
+        let .Some(pair) = run.eval_option(opt.value) else { continue }
+        let text: str = pair.0.as_str() ?? ""
+        if opt.name == "u:dir" {
+            if is_markup {
+                run.errors.push(.BadOption {
+                    function: owner.clone()
+                    option: opt.name.clone()
+                    reason: "expected no `u:dir` on markup"
+                })
+            } else {
+                match text {
+                    "ltr" => dir = .Ltr
+                    "rtl" => dir = .Rtl
+                    "auto" => dir = .Auto
+                    "inherit" => dir = .Inherit
+                    _ => run.errors.push(.BadOption {
+                        function: owner.clone()
+                        option: opt.name.clone()
+                        reason: "expected ltr, rtl, auto or inherit"
+                    })
+                }
+            }
+        } else if opt.name == "u:locale" {
+            if is_markup {
+                run.errors.push(.BadOption {
+                    function: owner.clone()
+                    option: opt.name.clone()
+                    reason: "expected no `u:locale` on markup"
+                })
+            } else {
+                match (try bintl.parse_locale(text)) {
+                    .Ok(parsed) => loc_override = .Some(parsed)
+                    .Err(_) => run.errors.push(.BadOption {
+                        function: owner.clone()
+                        option: opt.name.clone()
+                        reason: "expected a language tag"
+                    })
+                }
+            }
+        }
+    }
+    (dir, loc_override)
+}
+
+priv fn FormatRun.eval_expression(mut run: FormatRun, expr: Expression) -> Resolution needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    let has_op: bool = false
+    let op_is_fb: bool = false
+    let op_val: Value = .String("")
+    let op_fb: str = ""
+
+    match expr.operand {
+        .None => ()
+        .Some(.Literal(text)) => {
+            has_op = true
+            op_val = .String(text.clone())
+        }
+        .Some(.Variable(name)) => {
+            match run.eval_variable(name) {
+                .Value { value, function, direction, shown_as } => {
+                    if expr.function.is_none() {
+                        return .Value {
+                            value: value
+                            function: function
+                            direction: direction
+                            shown_as: shown_as
+                        }
+                    }
+                    has_op = true
+                    op_val = value
+                }
+                .Fallback(fb) => {
+                    has_op = true
+                    op_is_fb = true
+                    op_fb = fb
+                }
+            }
+        }
+    }
+
+    let .Some(func) = expr.function else {
+        if has_op && op_is_fb {
+            return .Fallback(op_fb)
+        }
+        return .Value {
+            value: op_val
+            function: .None
+            direction: .Inherit
+            shown_as: .None
+        }
+    }
+
+    let func_name: str = func.name.clone()
+    let fallback: str = fallback_of(expr)
+    let u_res: (ValueDirection, Option<bintl.Locale>) = run.eval_u_options(":$func_name", func.options, false)
+    let dir: ValueDirection = u_res.0
+    let options: Options = Options.new()
+    for opt in func.options {
+        if !opt.name.starts_with("u:") {
+            if run.eval_option(opt.value) is .Some(pair) {
+                options.push(opt.name, pair.0, pair.1)
+            }
+        }
+    }
+
+    let call_operand: Option<Value> = if has_op {
+        if op_is_fb { .Some(.String(op_fb)) } else { .Some(op_val) }
+    } else {
+        .None
+    }
+    let eff_locale: bintl.Locale = u_res.1 ?? run.locale.clone()
+    let ctx: FunctionContext = FunctionContext.new(eff_locale, op_is_fb)
+
+    let call_result: Option<ResolvedValue> = .None
+    let call_error: Option<FunctionError> = .None
+
+    match lookup_builtin_function(func_name) {
+        .Some(builtin) => {
+            match (try call_builtin_function(builtin, mut ctx, call_operand, options)) {
+                .Ok(res) => call_result = .Some(res)
+                .Err(err) => call_error = .Some(err)
+            }
+        }
+        .None => {
+            match (try CustomFunctions.call(func_name, mut ctx, call_operand, options)) {
+                .Ok(opt_res) => match opt_res {
+                    .Some(res) => call_result = .Some(res)
+                    .None => {
+                        for rep in ctx.take_reported() {
+                            run.errors.push(format_error_from_function(func_name, rep))
+                        }
+                        run.errors.push(.UnknownFunction(func_name))
+                        return .Fallback(fallback)
+                    }
+                }
+                .Err(err) => call_error = .Some(err)
+            }
+        }
+    }
+
+    for rep in ctx.take_reported() {
+        run.errors.push(format_error_from_function(func_name, rep))
+    }
+
+    match call_error {
+        .Some(err) => {
+            run.errors.push(format_error_from_function(func_name, err))
+            .Fallback(fallback)
+        }
+        .None => {
+            let .Some(res) = call_result else { return .Fallback(fallback) }
+            .Value {
+                value: .Resolved(res)
+                function: .Some(func_name)
+                direction: dir
+                shown_as: if op_is_fb { .Some(fallback) } else { .None }
+            }
+        }
+    }
+}
+
+priv fn FormatRun.eval_placeholder(mut run: FormatRun, expr: Expression) -> Part needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    let value: Value = .String("")
+    let function: Option<str> = .None
+    let direction: ValueDirection = .Inherit
+
+    match run.eval_expression(expr) {
+        .Fallback(fb) => return .Fallback(fb)
+        .Value { shown_as: .Some(fb), .. } => return .Fallback(fb)
+        .Value { value: v, function: f, direction: d, shown_as: .None } => {
+            value = v
+            function = f
+            direction = d
+        }
+    }
+
+    let resolved: ResolvedValue = match value {
+        .Resolved(r) => r
+        .String(s) => .Text(s)
+        .Number(n) => {
+            let ctx: FunctionContext = FunctionContext.new(run.locale, false)
+            match (try eval_number_function(.Number, mut ctx, .Some(.Number(n)), Options.new())) {
+                .Ok(nv) => .Number(nv)
+                .Err(err) => {
+                    run.errors.push(format_error_from_function("number", err))
+                    return .Fallback(fallback_of(expr))
+                }
+            }
+        }
+        .DateTime(dt) => {
+            let ctx: FunctionContext = FunctionContext.new(run.locale, false)
+            match (try eval_datetime_function(.DateTime, mut ctx, .Some(.DateTime(dt)), Options.new())) {
+                .Ok(dv) => .DateTime(dv)
+                .Err(err) => {
+                    run.errors.push(format_error_from_function("datetime", err))
+                    return .Fallback(fallback_of(expr))
+                }
+            }
+        }
+    }
+
+    match (try resolved.format()) {
+        .Ok(raw_text) => {
+            let isolated: str = run.isolate(raw_text, direction, resolved)
+            .Value { function: function, text: isolated }
+        }
+        .Err(err) => {
+            let owner: str = function ?? "string"
+            run.errors.push(format_error_from_function(owner, err))
+            .Fallback(fallback_of(expr))
+        }
+    }
+}
+
+priv fn FormatRun.isolate(run: FormatRun, text: str, dir: ValueDirection, resolved: ResolvedValue) -> str {
+    if run.bidi == .None {
+        return text.clone()
+    }
+    let msg_dir: bintl.Direction = bintl.direction(run.locale)
+    let own: Option<bintl.Direction> = resolved.direction()
+    let val_dir: Option<bintl.Direction> = own
+    let force_isolate: bool = false
+    match dir {
+        .Inherit => ()
+        .Ltr => {
+            val_dir = .Some(.Ltr)
+            force_isolate = true
+        }
+        .Rtl => {
+            val_dir = .Some(.Rtl)
+            force_isolate = true
+        }
+        .Auto => {
+            val_dir = .None
+            force_isolate = true
+        }
+    }
+    match val_dir {
+        .Some(.Ltr) if msg_dir == .Ltr && !force_isolate => text.clone()
+        .Some(.Ltr) => "\u{2066}$text\u{2069}"
+        .Some(.Rtl) => "\u{2067}$text\u{2069}"
+        .None => "\u{2068}$text\u{2069}"
+    }
+}
+
+priv fn FormatRun.select_pattern(mut run: FormatRun, matcher: Matcher) -> Vec<PatternPart> needs { Normalizer, CustomFunctions } {
+    let preferences: Vec<Vec<str>> = []
+    for i in 0u64..matcher.selectors.len() {
+        let sel_name: str = matcher.selectors[i]
+        let keys: Vec<str> = []
+        for variant in matcher.variants {
+            if variant.keys[i] is .Literal(k) {
+                if !keys.contains(k) {
+                    keys.push(k.clone())
+                }
+            }
+        }
+        let order_opt: Option<Vec<u64>> = match run.eval_variable(sel_name) {
+            .Value { value: .Resolved(res), .. } => res.select(keys)
+            .Value { value: .String(text), .. } => .Some(select_text_value(text, keys))
+            _ => .None
+        }
+        let order: Vec<u64> = match order_opt {
+            .Some(o) => o
+            .None => {
+                run.errors.push(.BadSelector(sel_name.clone()))
+                []
+            }
+        }
+        let pref: Vec<str> = []
+        for idx in order {
+            if idx < keys.len() {
+                pref.push(keys[idx].clone())
+            }
+        }
+        preferences.push(pref)
+    }
+
+    let best_ranks: Vec<u64> = []
+    let best_index: Option<u64> = .None
+    for v_idx in 0u64..matcher.variants.len() {
+        let variant: Variant = matcher.variants[v_idx]
+        if compute_variant_rank(variant, preferences) is .Some(ranks) {
+            let better: bool = match best_index {
+                .None => true
+                .Some(_) => ranks_lt(ranks, best_ranks)
+            }
+            if better {
+                best_ranks = ranks
+                best_index = .Some(v_idx)
+            }
+        }
+    }
+    match best_index {
+        .Some(idx) => matcher.variants[idx].pattern.clone()
+        .None => []
+    }
+}
+
+priv fn compute_variant_rank(variant: Variant, preferences: Vec<Vec<str>>) -> Option<Vec<u64>> {
+    let ranks: Vec<u64> = []
+    for i in 0u64..variant.keys.len() {
+        let pref: Vec<str> = preferences[i]
+        match variant.keys[i] {
+            .CatchAll => ranks.push(pref.len())
+            .Literal(k) => {
+                let pos: Option<u64> = .None
+                for p in 0u64..pref.len() {
+                    if pref[p] == k {
+                        pos = .Some(p)
+                        break
+                    }
+                }
+                let .Some(found_pos) = pos else { return .None }
+                ranks.push(found_pos)
+            }
+        }
+    }
+    .Some(ranks)
+}
+
+priv fn ranks_lt(a: [u64], b: [u64]) -> bool {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0u64..n {
+        if a[i] < b[i] { return true }
+        if a[i] > b[i] { return false }
+    }
+    a.len() < b.len()
+}
+
+priv fn fallback_of(expr: Expression) -> str {
+    match expr.operand {
+        .Some(.Literal(text)) => quote_literal(text)
+        .Some(.Variable(name)) => make_var_fallback(name)
+        .None => match expr.function {
+            .Some(func) => ":${func.name}"
+            .None => ""
+        }
+    }
+}
+
+priv fn quote_literal(text: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('|')
+    for i in 0u64..text.len() {
+        let b: u8 = text.byte(i)
+        if b == '\\' || b == '|' {
+            out.push_byte('\\')
+        }
+        out.push_byte(b)
+    }
+    out.push_byte('|')
+    out.into_str() catch { std.Malformed { .. } => "||" }
+}

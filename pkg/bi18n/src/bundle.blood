@@ -1,0 +1,195 @@
+namespace bi18n
+
+/// Why a single message inside a JSON resource was skipped during loading.
+@derive(Eq)
+pub enum MessageError {
+    /// Its JSON value is neither a string nor a nested object.
+    NotText
+    /// Its string value is not a valid MessageFormat 2 message.
+    Parse(ParseError)
+}
+
+/// Formats a `MessageError` as human-readable text.
+pub fn MessageError.to_str(err: MessageError) -> str {
+    match err {
+        .NotText => "not text"
+        .Parse(pe) => pe.to_str()
+    }
+}
+
+impl std.Show for MessageError {
+    pub fn show(err: MessageError, mut out: str) {
+        out.push(err.to_str())
+    }
+}
+
+/// Why a JSON message resource could not be loaded cleanly.
+@derive(Eq)
+pub enum LoadError {
+    /// The input is invalid JSON or its root is not a JSON object.
+    Json(str)
+    /// Valid entries were added; these entries failed validation and were omitted.
+    Messages(Vec<(str, MessageError)>)
+}
+
+/// Formats a `LoadError` as human-readable text.
+pub fn LoadError.to_str(err: LoadError) -> str {
+    match err {
+        .Json(reason) => "not a message resource: $reason"
+        .Messages(failures) => {
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            out.push_str("messages left out:")
+            for pair in failures {
+                out.push_str(" `")
+                out.push_str(pair.0)
+                out.push_str("` (")
+                out.push_str(pair.1.to_str())
+                out.push_str(");")
+            }
+            out.into_str() catch { std.Malformed { .. } => "messages left out" }
+        }
+    }
+}
+
+impl std.Show for LoadError {
+    pub fn show(err: LoadError, mut out: str) {
+        out.push(err.to_str())
+    }
+}
+
+/// One locale's compiled messages indexed by dotted message id.
+@derive(Eq)
+pub struct Bundle {
+    priv locale: bintl.Locale
+    priv messages: Map<str, Message>
+}
+
+/// Creates an empty bundle for `locale`.
+pub fn Bundle.new(locale: bintl.Locale) -> Bundle {
+    Bundle {
+        locale: locale.clone()
+        messages: Map.new<str, Message>()
+    }
+}
+
+/// Returns the bundle's locale.
+pub fn Bundle.locale(b: Bundle) -> bintl.Locale {
+    b.locale.clone()
+}
+
+/// Parses `source` and inserts it under `id`, replacing any previous message with that id.
+pub fn Bundle.add(mut b: Bundle, id: str, source: str) -> () needs { Normalizer } fails { ParseError } {
+    let msg: Message = Message.parse(source)?
+    b.messages.insert(id.clone(), msg)
+}
+
+/// Adds every message from a JSON object resource (nested objects flatten with `.`).
+/// Valid messages are kept even when siblings fail; the returned `LoadError.Messages` lists gaps.
+pub fn Bundle.add_json(mut b: Bundle, json: str) -> () needs { Normalizer } fails { LoadError } {
+    b.add_json_with_prefix("", json)?
+}
+
+/// Like `add_json`, placing all loaded ids under `prefix` (empty prefix leaves ids as-is).
+pub fn Bundle.add_json_with_prefix(mut b: Bundle, prefix: str, json: str) -> () needs { Normalizer } fails { LoadError } {
+    let bytes: Vec<u8> = std.bytes.of_str(json)
+    let raw: [u8] = bytes.view_of()
+
+    // Validate the entire RFC 8259 document up front before partially mutating the bundle.
+    let validator: std.json.Cursor = std.json.Cursor.new(raw)
+    let root_kind: std.json.Kind = match (try validator.kind()) {
+        .Ok(k) => k
+        .Err(bad) => fail .Json(bad.format())
+    }
+    if root_kind != .Object {
+        fail .Json("a resource is a JSON object")
+    }
+    match (try validator.skip_value()) {
+        .Ok(_) => ()
+        .Err(bad) => fail .Json(bad.format())
+    }
+    if !validator.at_end() {
+        fail .Json("trailing content after JSON object")
+    }
+
+    let failures: Vec<(str, MessageError)> = []
+    let cursor: std.json.Cursor = std.json.Cursor.new(raw)
+    match (try walk_bundle_cursor(mut b, prefix, mut cursor, mut failures)) {
+        .Ok(_) => ()
+        .Err(bad) => fail .Json(bad.format())
+    }
+    if !failures.is_empty() {
+        fail .Messages(failures)
+    }
+}
+
+priv fn walk_bundle_cursor(
+    mut b: Bundle,
+    id: str,
+    mut cur: std.json.Cursor,
+    mut failures: Vec<(str, MessageError)>,
+) -> () needs { Normalizer } fails { std.json.Bad } {
+    let kind: std.json.Kind = cur.kind()?
+    match kind {
+        .Object => {
+            loop {
+                let .Some(field) = cur.next_field()? else { break }
+                let key: str = field.key_str()?
+                let child_id: str = if id.is_empty() {
+                    key
+                } else {
+                    "$id.$key"
+                }
+                let val_cur: std.json.Cursor = field.value
+                walk_bundle_cursor(mut b, child_id, mut val_cur, mut failures)?
+            }
+        }
+        .Str => {
+            let source: str = cur.as_str()?
+            match (try b.add(id, source)) {
+                .Ok(_) => ()
+                .Err(pe) => failures.push((id.clone(), .Parse(pe)))
+            }
+        }
+        _ => {
+            cur.skip_value()?
+            failures.push((id.clone(), .NotText))
+        }
+    }
+}
+
+/// Returns the message for `id`, if present.
+pub fn Bundle.get(b: Bundle, id: str) -> Option<Message> {
+    b.messages.lookup(id)
+}
+
+/// Whether `b` contains message `id`.
+pub fn Bundle.contains(b: Bundle, id: str) -> bool {
+    b.messages.contains(id)
+}
+
+/// Returns all message ids in `b`.
+pub fn Bundle.ids(b: Bundle) -> Vec<str> {
+    let out: Vec<str> = []
+    let keys: [str] = b.messages.keys_view()
+    for k in keys {
+        out.push(k.clone())
+    }
+    out
+}
+
+/// Returns the number of messages in `b`.
+pub fn Bundle.len(b: Bundle) -> u64 {
+    b.messages.len()
+}
+
+/// Whether `b` has no messages.
+pub fn Bundle.is_empty(b: Bundle) -> bool {
+    b.messages.is_empty()
+}
+
+/// Merges `other`'s messages into `b`, overwriting any colliding ids.
+pub fn Bundle.merge(mut b: Bundle, move other: Bundle) {
+    other.messages.for_each { k, v =>
+        b.messages.insert(k.clone(), v.clone())
+    }
+}

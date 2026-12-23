@@ -1,0 +1,170 @@
+namespace bi18n
+
+/// A value a MessageFormat 2 message formats: an argument, literal, or option.
+@derive(Eq)
+pub enum Value {
+    /// Text.
+    String(str)
+    /// An exact decimal number preserving trailing fraction zeros and `-0`.
+    Number(bintl.Number)
+    /// A wall time on the ISO calendar.
+    DateTime(bintl.DateTime)
+    /// A value produced by a built-in or custom function, or passed pre-resolved.
+    Resolved(ResolvedValue)
+}
+
+/// Returns the text payload when `val` is `Value.String`.
+pub fn Value.as_str(val: Value) -> Option<str> {
+    match val {
+        .String(text) => .Some(text.clone())
+        _ => .None
+    }
+}
+
+/// Constructs a text `Value`.
+pub fn Value.from_str(text: str) -> Value {
+    .String(text.clone())
+}
+
+/// Constructs a numeric `Value` from a `bintl.Number`.
+pub fn Value.from_number(num: bintl.Number) -> Value {
+    .Number(num.clone())
+}
+
+/// Constructs a `Value` from a `bintl.DateTime`.
+pub fn Value.from_datetime(dt: bintl.DateTime) -> Value {
+    .DateTime(dt)
+}
+
+/// Constructs a `Value` from an `i64`.
+pub fn Value.from_i64(n: i64) -> Value {
+    .Number(bintl.Number.from_i64(n))
+}
+
+/// Constructs a `Value` from an `i32`.
+pub fn Value.from_i32(n: i32) -> Value {
+    .Number(bintl.Number.from_i32(n))
+}
+
+/// Constructs a `Value` from a `u64`.
+pub fn Value.from_u64(n: u64) -> Value {
+    .Number(bintl.Number.from_u64(n))
+}
+
+/// Constructs a `Value` from a `u32`.
+pub fn Value.from_u32(n: u32) -> Value {
+    .Number(bintl.Number.from_u32(n))
+}
+
+/// Constructs a `Value` from an `f64`. Non-finite floats become `Value.String` (`"NaN"`, `"inf"`).
+pub fn Value.from_f64(x: f64) -> Value {
+    match (try bintl.Number.from_f64(x)) {
+        .Ok(num) => .Number(num)
+        .Err(_) => .String(std.text.show<f64>(x))
+    }
+}
+
+/// Constructs a `Value` from an `f32`. Non-finite floats become `Value.String` (`"NaN"`, `"inf"`).
+pub fn Value.from_f32(x: f32) -> Value {
+    match (try bintl.Number.from_f32(x)) {
+        .Ok(num) => .Number(num)
+        .Err(_) => .String(std.text.show<f32>(x))
+    }
+}
+
+/// Constructs a `Value` from a `bool` as `"true"` / `"false"`.
+pub fn Value.from_bool(flag: bool) -> Value {
+    if flag { .String("true") } else { .String("false") }
+}
+
+/// Constructs a `Value` from a `ResolvedValue`.
+pub fn Value.from_resolved(move val: ResolvedValue) -> Value {
+    .Resolved(val)
+}
+
+/// Named arguments passed when formatting a message.
+@derive(Eq)
+pub struct Args {
+    priv values: Map<str, Value>
+}
+
+/// Creates empty arguments.
+pub fn Args.new() -> Args {
+    Args { values: Map.new<str, Value>() }
+}
+
+/// Returns these arguments with `name` set to `value`, normalized via `Normalizer`.
+pub fn Args.with(move args: Args, name: str, move value: Value) -> Args needs { Normalizer } {
+    args.set(name, move value)
+    args
+}
+
+/// Returns these arguments with `name` set to text `value`.
+pub fn Args.with_str(move args: Args, name: str, value: str) -> Args needs { Normalizer } {
+    args.set(name, .String(value.clone()))
+    args
+}
+
+/// Returns these arguments with `name` set to `i64` `value`.
+pub fn Args.with_i64(move args: Args, name: str, value: i64) -> Args needs { Normalizer } {
+    args.set(name, Value.from_i64(value))
+    args
+}
+
+/// Returns these arguments with `name` set to `f64` `value`.
+pub fn Args.with_f64(move args: Args, name: str, value: f64) -> Args needs { Normalizer } {
+    args.set(name, Value.from_f64(value))
+    args
+}
+
+/// Returns these arguments with `name` set to `bintl.Number` `value`.
+pub fn Args.with_number(move args: Args, name: str, move value: bintl.Number) -> Args needs { Normalizer } {
+    args.set(name, .Number(value))
+    args
+}
+
+/// Returns these arguments with `name` set to `bintl.DateTime` `value`.
+pub fn Args.with_datetime(move args: Args, name: str, value: bintl.DateTime) -> Args needs { Normalizer } {
+    args.set(name, .DateTime(value))
+    args
+}
+
+/// Sets `name` to `value`, replacing any previous entry with the same normalized name.
+pub fn Args.set(mut args: Args, name: str, move value: Value) needs { Normalizer } {
+    let key: str = Normalizer.normalize(name)
+    args.values.insert(key, move value)
+}
+
+/// Looks up `name` (falling back to `Normalizer.normalize(name)` if not matched directly).
+pub fn Args.get(args: Args, name: str) -> Option<Value> needs { Normalizer } {
+    match args.values.lookup(name) {
+        .Some(v) => .Some(v)
+        .None => {
+            let norm: str = Normalizer.normalize(name)
+            if norm == name {
+                .None
+            } else {
+                args.values.lookup(norm)
+            }
+        }
+    }
+}
+
+/// Returns the number of arguments.
+pub fn Args.len(args: Args) -> u64 {
+    args.values.len()
+}
+
+/// Whether there are no arguments.
+pub fn Args.is_empty(args: Args) -> bool {
+    args.values.is_empty()
+}
+
+/// Returns `(name, value)` pairs in insertion order.
+pub fn Args.entries(args: Args) -> Vec<(str, Value)> {
+    let out: Vec<(str, Value)> = []
+    args.values.for_each { k, v =>
+        out.push((k.clone(), v.clone()))
+    }
+    out
+}

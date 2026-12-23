@@ -1,0 +1,161 @@
+namespace bi18n
+
+priv fn expect_data_model_error(source: str) -> DataModelError needs { Normalizer } {
+    match (try parse_syntax(source)) {
+        .Err(.DataModel(dm)) => dm
+        .Err(.Syntax { offset, expected }) => {
+            dbg("expected data model error for $source, got syntax error at $offset: $expected")
+            assert false
+            .VariantKeyMismatch
+        }
+        .Ok(_) => {
+            dbg("expected data model error for $source, got Ok")
+            assert false
+            .VariantKeyMismatch
+        }
+    }
+}
+
+priv fn expect_syntax_error(source: str) needs { Normalizer } {
+    match (try parse_syntax(source)) {
+        .Err(.Syntax { .. }) => ()
+        .Err(.DataModel(dm)) => {
+            dbg("expected syntax error for $source, got data model error: ${dm.to_str()}")
+            assert false
+        }
+        .Ok(_) => {
+            dbg("expected syntax error for $source, got Ok")
+            assert false
+        }
+    }
+}
+
+test "simple_messages_keep_their_text" {
+    provide { IdentityNormalizer } {
+        let msg: MessageSyntax = parse_syntax(r"  Hello, {$name}! ")?
+        let .Pattern(pattern) = msg.body else {
+            assert false
+            return ()
+        }
+        assert pattern[0u64] == .Text("  Hello, ")
+        assert pattern[1u64] is .Expression(Expression { operand: .Some(.Variable("name")), .. })
+        assert pattern[2u64] == .Text("! ")
+        let empty: MessageSyntax = parse_syntax("")?
+        assert empty.body == .Pattern([])
+    }
+}
+
+test "escapes_and_quoted_literals" {
+    provide { IdentityNormalizer } {
+        let msg: MessageSyntax = parse_syntax("a \\{ b \\} c \\\\ d {|x \\| y|}")?
+        let .Pattern(pattern) = msg.body else {
+            assert false
+            return ()
+        }
+        assert pattern[0u64] == .Text("a { b } c \\ d ")
+        assert pattern[1u64] is .Expression(Expression { operand: .Some(.Literal("x | y")), .. })
+        expect_syntax_error("bad \\n escape")
+        expect_syntax_error("a } alone")
+    }
+}
+
+test "functions_options_and_attributes" {
+    provide { IdentityNormalizer } {
+        let msg: MessageSyntax = parse_syntax(r"{$n :number minimumFractionDigits=2 signDisplay=$sign @translate=no}")?
+        let .Pattern(pattern) = msg.body else {
+            assert false
+            return ()
+        }
+        let .Expression(expr) = pattern[0u64] else {
+            assert false
+            return ()
+        }
+        let .Some(func) = expr.function else {
+            assert false
+            return ()
+        }
+        assert func.name == "number"
+        assert func.options.len() == 2u64
+        assert func.options[1u64].value == .Variable("sign")
+        assert expr.attributes[0u64].name == "translate"
+        let _clock: MessageSyntax = parse_syntax("{:my:clock}")?
+        let _neg: MessageSyntax = parse_syntax("{-1.5e+3 :number}")?
+        expect_syntax_error(r"{$n:number}")
+        expect_syntax_error(r"{$n :number digits = }")
+    }
+}
+
+test "markup" {
+    provide { IdentityNormalizer } {
+        let msg: MessageSyntax = parse_syntax("{#b}bold{/b} {#img src=|a.png| /}")?
+        let .Pattern(pattern) = msg.body else {
+            assert false
+            return ()
+        }
+        let seen: Vec<(MarkupKind, str)> = []
+        for part in pattern {
+            if part is .Markup(m) {
+                seen.push((m.kind, m.name.clone()))
+            }
+        }
+        assert seen.len() == 3u64
+        assert seen[0u64] == (.Open, "b")
+        assert seen[1u64] == (.Close, "b")
+        assert seen[2u64] == (.Standalone, "img")
+    }
+}
+
+test "complex_messages" {
+    provide { IdentityNormalizer } {
+        let msg: MessageSyntax = parse_syntax(
+            ".input {$$count :number}\n.local $$total = {$$count :number minimumFractionDigits=1}\n{{Total: {$$total}}}",
+        )?
+        assert msg.declarations[0u64] is .Input { name: "count", .. }
+        assert msg.declarations[1u64] is .Local { name: "total", .. }
+        assert msg.body is .Pattern(_)
+        let _quoted: MessageSyntax = parse_syntax(r"{{quoted {$x} pattern}}")?
+        expect_syntax_error(r".local $x = {1} trailing text {{x}}")
+        expect_syntax_error(r".input $x {{x}}")
+    }
+}
+
+test "matchers" {
+    provide { IdentityNormalizer } {
+        let msg: MessageSyntax = parse_syntax(
+            ".input {$$a :number} .input {$$b :string}\n.match $$a $$b\n1 x {{one x}}\none * {{one any}}\n* * {{other}}",
+        )?
+        let .Matcher(matcher) = msg.body else {
+            assert false
+            return ()
+        }
+        assert matcher.selectors.len() == 2u64
+        assert matcher.selectors[0u64] == "a"
+        assert matcher.selectors[1u64] == "b"
+        assert matcher.variants.len() == 3u64
+        assert matcher.variants[1u64].keys[0u64] == .Literal("one")
+        assert matcher.variants[1u64].keys[1u64] == .CatchAll
+        let _compact: MessageSyntax = parse_syntax(r".input {$a :string} .match $a a {{A}}* {{other}}")?
+        expect_syntax_error(r".input {$a :string} .match $a{{x}}")
+    }
+}
+
+test "data_model_errors" {
+    provide { IdentityNormalizer } {
+        assert expect_data_model_error(r".input {$a :string} .match $a a b {{x}} * {{y}}") == .VariantKeyMismatch
+        assert expect_data_model_error(r".input {$a :string} .match $a a {{x}}") == .MissingFallbackVariant
+        assert expect_data_model_error(r".input {$a} .match $a * {{x}}") == .MissingSelectorAnnotation("a")
+        assert expect_data_model_error(r".match $a * {{x}}") == .MissingSelectorAnnotation("a")
+        assert expect_data_model_error(r".input {$a :string} .input {$a :number} {{x}}") == .DuplicateDeclaration("a")
+        assert expect_data_model_error(r".local $b = {$a} .input {$a :number} {{x}}") == .DuplicateDeclaration("a")
+        assert expect_data_model_error(r".local $a = {$a :number} {{x}}") == .DuplicateDeclaration("a")
+        assert expect_data_model_error(r"{$n :number style=percent style=decimal}") == .DuplicateOptionName("style")
+        assert expect_data_model_error(r".input {$a :string} .match $a a {{x}} a {{y}} * {{z}}") == .DuplicateVariant
+    }
+}
+
+test "selectors_annotated_through_locals" {
+    provide { IdentityNormalizer } {
+        let _ok: MessageSyntax = parse_syntax(r".input {$a :number} .local $b = {$a} .match $b * {{x}}")?
+        assert true
+    }
+}

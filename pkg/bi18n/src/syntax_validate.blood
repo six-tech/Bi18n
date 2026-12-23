@@ -1,0 +1,147 @@
+namespace bi18n
+
+/// Validates MessageFormat 2 data-model invariants beyond syntax.
+pub fn validate_syntax(msg: MessageSyntax) -> () needs { Normalizer } fails { DataModelError } {
+    validate_declarations(msg.declarations)?
+    match msg.body {
+        .Pattern(pattern) => validate_pattern_options(pattern)?
+        .Matcher(matcher) => {
+            for sel in matcher.selectors {
+                if !is_selector_annotated(sel, msg.declarations) {
+                    fail .MissingSelectorAnnotation(sel.clone())
+                }
+            }
+            let seen: Set<str> = Set.new<str>()
+            let has_fallback: bool = false
+            let expected_len: u64 = matcher.selectors.len()
+            for variant in matcher.variants {
+                if variant.keys.len() != expected_len {
+                    fail .VariantKeyMismatch
+                }
+                let all_catch_all: bool = true
+                let key_sig: std.bytes.Bytes = std.bytes.Bytes.new()
+                for key in variant.keys {
+                    match key {
+                        .CatchAll => {
+                            key_sig.push_str("0;")
+                        }
+                        .Literal(val) => {
+                            all_catch_all = false
+                            let norm: str = Normalizer.normalize(val)
+                            key_sig.push_str("1:")
+                            key_sig.push_u64(norm.len())
+                            key_sig.push_byte(':')
+                            key_sig.push_str(norm)
+                            key_sig.push_byte(';')
+                        }
+                    }
+                }
+                if all_catch_all {
+                    has_fallback = true
+                }
+                let sig: str = key_sig.into_str_lossy()
+                if !seen.insert(sig) {
+                    fail .DuplicateVariant
+                }
+                validate_pattern_options(variant.pattern)?
+            }
+            if !has_fallback {
+                fail .MissingFallbackVariant
+            }
+        }
+    }
+}
+
+priv fn validate_declarations(decls: [Declaration]) -> () fails { DataModelError } {
+    let taken: Set<str> = Set.new<str>()
+    for decl in decls {
+        let name: str = decl.name()
+        let expr: Expression = decl.expression()
+        if taken.contains(name) {
+            fail .DuplicateDeclaration(name)
+        }
+        let used: Vec<str> = collect_decl_vars(expr)
+        if decl is .Local { .. } {
+            for u in used {
+                if u == name {
+                    fail .DuplicateDeclaration(name)
+                }
+            }
+        }
+        if expr.function is .Some(func) {
+            validate_unique_options(func.options)?
+        }
+        for u in used {
+            taken.insert(u.clone())
+        }
+        taken.insert(name)
+    }
+}
+
+priv fn collect_decl_vars(expr: Expression) -> Vec<str> {
+    let out: Vec<str> = []
+    if expr.operand is .Some(.Variable(name)) {
+        out.push(name.clone())
+    }
+    if expr.function is .Some(func) {
+        for opt in func.options {
+            if opt.value is .Variable(name) {
+                out.push(name.clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn is_selector_annotated(selector: str, decls: [Declaration]) -> bool {
+    let cur: str = selector.clone()
+    let limit: u64 = decls.len() + 1u64
+    for _ in 0u64..limit {
+        let found: Option<Declaration> = .None
+        let idx: u64 = decls.len()
+        while idx > 0u64 {
+            idx -= 1u64
+            let d: Declaration = decls[idx]
+            if d.name() == cur {
+                found = .Some(d.clone())
+                break
+            }
+        }
+        let .Some(decl) = found else { return false }
+        let expr: Expression = decl.expression()
+        if expr.function.is_some() {
+            return true
+        }
+        match decl {
+            .Local { .. } => match expr.operand {
+                .Some(.Variable(next_name)) => cur = next_name
+                _ => return false
+            }
+            .Input { .. } => return false
+        }
+    }
+    false
+}
+
+priv fn validate_pattern_options(pattern: [PatternPart]) -> () fails { DataModelError } {
+    for part in pattern {
+        match part {
+            .Expression(expr) => {
+                if expr.function is .Some(func) {
+                    validate_unique_options(func.options)?
+                }
+            }
+            .Markup(markup) => validate_unique_options(markup.options)?
+            .Text(_) => ()
+        }
+    }
+}
+
+priv fn validate_unique_options(options: [FunctionOption]) -> () fails { DataModelError } {
+    let names: Set<str> = Set.new<str>()
+    for opt in options {
+        if !names.insert(opt.name.clone()) {
+            fail .DuplicateOptionName(opt.name.clone())
+        }
+    }
+}

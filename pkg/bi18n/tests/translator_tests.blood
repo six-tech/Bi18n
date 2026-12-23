@@ -1,0 +1,143 @@
+namespace bi18n
+
+priv fn make_bundle(tag: str, json: str) -> Bundle needs { Normalizer } fails { bintl.IntlError, LoadError } {
+    let b: Bundle = Bundle.new(bintl.parse_locale(tag)?)
+    b.add_json(json)?
+    b
+}
+
+priv fn make_translator() -> Translator needs { Normalizer } fails { bintl.IntlError, LoadError } {
+    let tr: Translator = Translator.new(bintl.parse_locale("en")?)
+    tr.add_bundle(make_bundle("en", r#"{"hello": "Hello", "only_en": "English", "price": "{$p :number}"}"#)?)
+    tr.add_bundle(make_bundle("de", r#"{"hello": "Hallo", "only_de": "Deutsch", "price": "{$p :number}"}"#)?)
+    tr.add_bundle(make_bundle("de-AT", r#"{"hello": "Servus"}"#)?)
+    tr.add_bundle(make_bundle("fr", r#"{"hello": "Bonjour"}"#)?)
+    tr
+}
+
+test "nested_resources_make_dotted_ids" {
+    provide { IdentityNormalizer } {
+        let b: Bundle = make_bundle("en", r#"{"a": {"b": {"c": "deep"}, "d": "x"}}"#)?
+        let ids: Vec<str> = b.ids()
+        ids.sort()
+        assert ids.len() == 2u64
+        assert ids[0u64] == "a.b.c"
+        assert ids[1u64] == "a.d"
+        let prefixed: Bundle = Bundle.new(bintl.parse_locale("en")?)
+        prefixed.add_json_with_prefix("checkout", r#"{"title": "Checkout"}"#)?
+        assert prefixed.contains("checkout.title")
+    }
+}
+
+test "bad_messages_are_listed_and_the_rest_kept" {
+    provide { IdentityNormalizer } {
+        let b: Bundle = Bundle.new(bintl.parse_locale("en")?)
+        let err: LoadError = match (try b.add_json(r#"{"ok": "fine", "broken": "{$x", "number": 3}"#)) {
+            .Err(e) => e
+            .Ok(_) => {
+                assert false
+                .Json("unreachable")
+            }
+        }
+        let .Messages(failures) = err else {
+            assert false
+            return ()
+        }
+        failures.sort_by { a, b_item => a.0.cmp(b_item.0) }
+        assert failures.len() == 2u64
+        assert failures[0u64].0 == "broken"
+        assert failures[0u64].1 is .Parse(_)
+        assert failures[1u64] == ("number", .NotText)
+        assert b.contains("ok")
+        assert (try b.add_json("[1]")) is .Err(.Json(_))
+    }
+}
+
+test "lookup_walks_region_parent_fallbacks_and_default" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = make_translator()?
+        tr.set_locale(bintl.parse_locale("de-AT")?)
+        let chain: Vec<bintl.Locale> = tr.lookup_chain()
+        assert chain.len() == 3u64
+        assert chain[0u64].to_str() == "de-AT"
+        assert chain[1u64].to_str() == "de"
+        assert chain[2u64].to_str() == "en"
+        assert tr.format("hello", Args.new()) == "Servus"
+        assert tr.format("only_de", Args.new()) == "Deutsch"
+        assert tr.format("only_en", Args.new()) == "English"
+
+        tr.set_fallbacks([bintl.parse_locale("fr")?])
+        tr.set_locale(bintl.parse_locale("it")?)
+        let chain2: Vec<bintl.Locale> = tr.lookup_chain()
+        assert chain2.len() == 2u64
+        assert chain2[0u64].to_str() == "fr"
+        assert chain2[1u64].to_str() == "en"
+        assert tr.format("hello", Args.new()) == "Bonjour"
+    }
+}
+
+test "values_format_in_the_users_region_or_the_bundles_language" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = make_translator()?
+        let a: Args = Args.new().with_f64("p", 1234.5)
+        tr.set_locale(bintl.parse_locale("de-CH")?)
+        assert tr.format("price", a) == "1'234.5"
+        tr.set_locale(bintl.parse_locale("it-u-nu-arab")?)
+        assert tr.format("price", a) == "١,٢٣٤.٥"
+    }
+}
+
+test "missing_messages_and_errors" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = make_translator()?
+        assert tr.format("nope", Args.new()) == "nope"
+        tr.set_missing_message(.Empty)
+        assert tr.format("nope", Args.new()) == ""
+        assert (try tr.try_format("nope", Args.new())) == .Err(.Missing("nope"))
+        let err: TranslateError = match (try tr.try_format("price", Args.new())) {
+            .Err(e) => e
+            .Ok(_) => {
+                assert false
+                .Missing("unreachable")
+            }
+        }
+        let want_err_text: str = r"{$p}"
+        assert err is .Format { text, .. } && text == want_err_text
+        assert tr.contains("hello")
+        assert tr.format_to_parts("nope", Args.new()).is_none()
+    }
+}
+
+test "bundles_of_one_locale_merge" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = Translator.new(bintl.parse_locale("en")?)
+        tr.add_bundle(make_bundle("en", r#"{"a": "A"}"#)?)
+        tr.add_bundle(make_bundle("en", r#"{"b": "B"}"#)?)
+        assert tr.bundles().len() == 1u64
+        assert tr.format("b", Args.new()) == "B"
+    }
+}
+
+test "doctest_bundle_add_json" {
+    provide { IdentityNormalizer } {
+        let b: Bundle = Bundle.new(bintl.parse_locale("en")?)
+        b.add_json(r#"{ "cart": { "title": "Your cart", "empty": "Nothing here yet." } }"#)?
+        assert b.get("cart.title").is_some()
+    }
+}
+
+test "doctest_translator_fallback" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let en: Bundle = Bundle.new(bintl.parse_locale("en")?)
+        en.add_json(r#"{ "hello": "Hello, {$name}!", "bye": "Goodbye!" }"#)?
+        let de: Bundle = Bundle.new(bintl.parse_locale("de")?)
+        de.add_json(r#"{ "hello": "Hallo, {$name}!" }"#)?
+        let tr: Translator = Translator.new(bintl.parse_locale("en")?)
+        tr.add_bundle(en)
+        tr.add_bundle(de)
+        tr.set_locale(bintl.parse_locale("de-AT")?)
+        let a: Args = Args.new().with_str("name", "Ana")
+        assert tr.format("hello", a) == "Hallo, Ana!"
+        assert tr.format("bye", a) == "Goodbye!"
+    }
+}

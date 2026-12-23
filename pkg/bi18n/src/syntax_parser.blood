@@ -1,0 +1,597 @@
+namespace bi18n
+
+/// Recursive-descent parser for Unicode MessageFormat 2 syntax (UTS #35 Part 9 ABNF).
+priv struct Parser {
+    source: str
+    pos: u64
+}
+
+/// Parses `source` as a MessageFormat 2 message and validates its data model.
+pub fn parse_syntax(source: str) -> MessageSyntax needs { Normalizer } fails { ParseError } {
+    let p: Parser = Parser {
+        source: source.clone()
+        pos: 0u64
+    }
+    let msg: MessageSyntax = p.parse_message()?
+    match (try validate_syntax(msg)) {
+        .Ok(_) => msg
+        .Err(dm) => fail .DataModel(dm)
+    }
+}
+
+priv fn is_mf2_ws(c: u32) -> bool {
+    c == 0x20u32 || c == 0x09u32 || c == 0x0Du32 || c == 0x0Au32 || c == 0x3000u32
+}
+
+priv fn is_mf2_bidi(c: u32) -> bool {
+    c == 0x061Cu32 || c == 0x200Eu32 || c == 0x200Fu32 || (c >= 0x2066u32 && c <= 0x2069u32)
+}
+
+priv fn is_ascii_alpha(c: u32) -> bool {
+    (c >= 0x41u32 && c <= 0x5Au32) || (c >= 0x61u32 && c <= 0x7Au32)
+}
+
+priv fn is_ascii_digit(c: u32) -> bool {
+    c >= 0x30u32 && c <= 0x39u32
+}
+
+priv fn is_name_start(c: u32) -> bool {
+    if is_ascii_alpha(c) || c == 0x2Bu32 || c == 0x5Fu32 {
+        return true
+    }
+    if c < 0xA1u32 {
+        return false
+    }
+    if c == 0x61Cu32 || c == 0x1680u32 || c == 0x205Fu32 || c == 0x3000u32 {
+        return false
+    }
+    if (c >= 0x2000u32 && c <= 0x200Au32)
+        || (c >= 0x200Eu32 && c <= 0x200Fu32)
+        || (c >= 0x2028u32 && c <= 0x202Fu32)
+        || (c >= 0x2066u32 && c <= 0x2069u32)
+        || (c >= 0xFDD0u32 && c <= 0xFDEFu32)
+    {
+        return false
+    }
+    (c & 0xFFFEu32) != 0xFFFEu32
+}
+
+priv fn is_name_char(c: u32) -> bool {
+    is_name_start(c) || is_ascii_digit(c) || c == 0x2Du32 || c == 0x2Eu32
+}
+
+priv fn decode_at(s: str, pos: u64) -> Option<std.text.Decoded> {
+    if pos >= s.len() {
+        return .None
+    }
+    .Some(std.text.decode_char(s, pos))
+}
+
+priv fn starts_with_at(s: str, pos: u64, needle: str) -> bool {
+    let nlen: u64 = needle.len()
+    if pos + nlen > s.len() {
+        return false
+    }
+    for i in 0u64..nlen {
+        if s.byte(pos + i) != needle.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn slice_utf8(s: str, start: u64, end: u64) -> str {
+    if end <= start {
+        return ""
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end - start)
+    out.push_str_range(s, start, end - start)
+    out.into_str_lossy()
+}
+
+priv fn Parser.peek(p: Parser) -> Option<std.text.Decoded> {
+    decode_at(p.source, p.pos)
+}
+
+priv fn Parser.peek_char(p: Parser) -> Option<u32> {
+    match decode_at(p.source, p.pos) {
+        .Some(d) => .Some(d.c)
+        .None => .None
+    }
+}
+
+priv fn Parser.skip_bidi(mut p: Parser) {
+    loop (pos: u64 = p.pos) {
+        match decode_at(p.source, pos) {
+            .Some(d) if is_mf2_bidi(d.c) => continue(pos + d.len)
+            _ => {
+                p.pos = pos
+                break
+            }
+        }
+    }
+}
+
+priv fn Parser.skip_o(mut p: Parser) {
+    loop (pos: u64 = p.pos) {
+        match decode_at(p.source, pos) {
+            .Some(d) if is_mf2_ws(d.c) || is_mf2_bidi(d.c) => continue(pos + d.len)
+            _ => {
+                p.pos = pos
+                break
+            }
+        }
+    }
+}
+
+priv fn Parser.skip_s(mut p: Parser) -> bool {
+    let save: u64 = p.pos
+    p.skip_bidi()
+    match p.peek_char() {
+        .Some(c) if is_mf2_ws(c) => {
+            p.skip_o()
+            true
+        }
+        _ => {
+            p.pos = save
+            false
+        }
+    }
+}
+
+priv fn Parser.skip_s_or_o(mut p: Parser) -> bool {
+    let had_ws: bool = false
+    loop (pos: u64 = p.pos) {
+        match decode_at(p.source, pos) {
+            .Some(d) if is_mf2_ws(d.c) => {
+                had_ws = true
+                continue(pos + d.len)
+            }
+            .Some(d) if is_mf2_bidi(d.c) => continue(pos + d.len)
+            _ => {
+                p.pos = pos
+                break
+            }
+        }
+    }
+    had_ws
+}
+
+priv fn Parser.require_s(mut p: Parser) -> () fails { ParseError } {
+    if !p.skip_s() {
+        fail .Syntax { offset: p.pos, expected: "whitespace" }
+    }
+}
+
+priv fn Parser.expect_ascii(mut p: Parser, wanted: u8, desc: str) -> () fails { ParseError } {
+    if p.pos < p.source.len() && p.source.byte(p.pos) == wanted {
+        p.pos += 1u64
+        return ()
+    }
+    fail .Syntax { offset: p.pos, expected: desc.clone() }
+}
+
+priv fn Parser.keyword_continues(p: Parser, keyword: str) -> bool {
+    match decode_at(p.source, p.pos + keyword.len()) {
+        .Some(d) => is_name_char(d.c)
+        .None => false
+    }
+}
+
+priv fn Parser.parse_message(mut p: Parser) -> MessageSyntax needs { Normalizer } fails { ParseError } {
+    let start: u64 = p.pos
+    p.skip_o()
+    if starts_with_at(p.source, p.pos, ".") || starts_with_at(p.source, p.pos, "{{") {
+        return p.parse_complex_message()?
+    }
+    p.pos = start
+    let pattern: Vec<PatternPart> = p.parse_pattern(false)?
+    if p.pos < p.source.len() {
+        fail .Syntax { offset: p.pos, expected: "text or a placeholder" }
+    }
+    MessageSyntax {
+        declarations: []
+        body: .Pattern(pattern)
+    }
+}
+
+priv fn Parser.parse_complex_message(mut p: Parser) -> MessageSyntax needs { Normalizer } fails { ParseError } {
+    let declarations: Vec<Declaration> = []
+    loop {
+        p.skip_o()
+        if starts_with_at(p.source, p.pos, ".input") && !p.keyword_continues(".input") {
+            p.pos += 6u64
+            p.skip_o()
+            let expr: Expression = p.parse_expression_placeholder()?
+            let .Some(.Variable(name)) = expr.operand else {
+                fail .Syntax { offset: p.pos, expected: "a variable expression after .input" }
+            }
+            declarations.push(.Input { name: name.clone(), expression: expr })
+        } else if starts_with_at(p.source, p.pos, ".local") && !p.keyword_continues(".local") {
+            p.pos += 6u64
+            p.require_s()?
+            let name: str = p.parse_variable()?
+            p.skip_o()
+            p.expect_ascii('=', "`=`")?
+            p.skip_o()
+            let expr: Expression = p.parse_expression_placeholder()?
+            declarations.push(.Local { name: name, expression: expr })
+        } else if starts_with_at(p.source, p.pos, ".match") && !p.keyword_continues(".match") {
+            p.pos += 6u64
+            let matcher: Matcher = p.parse_matcher()?
+            p.skip_o()
+            if p.pos < p.source.len() {
+                fail .Syntax { offset: p.pos, expected: "the end of the message" }
+            }
+            return MessageSyntax {
+                declarations: declarations
+                body: .Matcher(matcher)
+            }
+        } else if starts_with_at(p.source, p.pos, "{{") {
+            let pattern: Vec<PatternPart> = p.parse_quoted_pattern()?
+            p.skip_o()
+            if p.pos < p.source.len() {
+                fail .Syntax { offset: p.pos, expected: "the end of the message" }
+            }
+            return MessageSyntax {
+                declarations: declarations
+                body: .Pattern(pattern)
+            }
+        } else {
+            fail .Syntax { offset: p.pos, expected: ".input, .local, .match or a quoted pattern" }
+        }
+    }
+}
+
+priv fn Parser.parse_matcher(mut p: Parser) -> Matcher needs { Normalizer } fails { ParseError } {
+    let selectors: Vec<str> = []
+    loop {
+        let save: u64 = p.pos
+        if !p.skip_s() {
+            break
+        }
+        if p.pos < p.source.len() && p.source.byte(p.pos) == '$' {
+            selectors.push(p.parse_variable()?)
+        } else {
+            p.pos = save
+            break
+        }
+    }
+    if selectors.is_empty() {
+        fail .Syntax { offset: p.pos, expected: "a selector variable after .match" }
+    }
+    let variants: Vec<Variant> = []
+    loop {
+        let save: u64 = p.pos
+        let had_space: bool = p.skip_s_or_o()
+        let starts_variant: bool = match p.peek_char() {
+            .Some(c) => c == 0x2Au32 || c == 0x7Cu32 || is_name_char(c)
+            .None => false
+        }
+        if p.pos >= p.source.len() || !starts_variant {
+            p.pos = save
+            break
+        }
+        if variants.is_empty() && !had_space {
+            fail .Syntax { offset: p.pos, expected: "whitespace before the first variant" }
+        }
+        variants.push(p.parse_variant()?)
+    }
+    if variants.is_empty() {
+        fail .Syntax { offset: p.pos, expected: "a variant" }
+    }
+    Matcher {
+        selectors: selectors
+        variants: variants
+    }
+}
+
+priv fn Parser.parse_variant(mut p: Parser) -> Variant needs { Normalizer } fails { ParseError } {
+    let keys: Vec<Key> = []
+    keys.push(p.parse_key()?)
+    loop {
+        let save: u64 = p.pos
+        if !p.skip_s() {
+            break
+        }
+        match p.peek_char() {
+            .Some(c) if c == 0x7Bu32 => {
+                p.pos = save
+                break
+            }
+            .Some(c) if c == 0x2Au32 || c == 0x7Cu32 || is_name_char(c) => {
+                keys.push(p.parse_key()?)
+            }
+            _ => {
+                p.pos = save
+                break
+            }
+        }
+    }
+    p.skip_o()
+    let pattern: Vec<PatternPart> = p.parse_quoted_pattern()?
+    Variant {
+        keys: keys
+        pattern: pattern
+    }
+}
+
+priv fn Parser.parse_key(mut p: Parser) -> Key fails { ParseError } {
+    if p.pos < p.source.len() && p.source.byte(p.pos) == '*' {
+        p.pos += 1u64
+        return .CatchAll
+    }
+    .Literal(p.parse_literal()?)
+}
+
+priv fn Parser.parse_quoted_pattern(mut p: Parser) -> Vec<PatternPart> needs { Normalizer } fails { ParseError } {
+    if !starts_with_at(p.source, p.pos, "{{") {
+        fail .Syntax { offset: p.pos, expected: "`{{`" }
+    }
+    p.pos += 2u64
+    let pattern: Vec<PatternPart> = p.parse_pattern(true)?
+    if !starts_with_at(p.source, p.pos, "}}") {
+        fail .Syntax { offset: p.pos, expected: "`}}`" }
+    }
+    p.pos += 2u64
+    pattern
+}
+
+priv fn Parser.parse_pattern(mut p: Parser, quoted: bool) -> Vec<PatternPart> needs { Normalizer } fails { ParseError } {
+    let parts: Vec<PatternPart> = []
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let .Some(d) = p.peek() else { break }
+        if d.c == 0x5Cu32 {
+            let esc: u8 = p.parse_escape()?
+            buf.push_byte(esc)
+        } else if d.c == 0x7Bu32 {
+            if !buf.is_empty() {
+                let s: str = buf.to_str() catch { std.Malformed { .. } => fail .Syntax { offset: p.pos, expected: "valid UTF-8" } }
+                parts.push(.Text(s))
+                buf.clear()
+            }
+            parts.push(p.parse_placeholder()?)
+        } else if d.c == 0x7Du32 {
+            if quoted {
+                break
+            }
+            fail .Syntax { offset: p.pos, expected: "text; `}` must be escaped as `\\}`" }
+        } else if d.c == 0u32 {
+            fail .Syntax { offset: p.pos, expected: "text; NUL is not allowed" }
+        } else {
+            buf.push_scalar(d.c)
+            p.pos += d.len
+        }
+    }
+    if !buf.is_empty() {
+        let s: str = buf.into_str() catch { std.Malformed { .. } => fail .Syntax { offset: p.pos, expected: "valid UTF-8" } }
+        parts.push(.Text(s))
+    }
+    parts
+}
+
+priv fn Parser.parse_escape(mut p: Parser) -> u8 fails { ParseError } {
+    p.pos += 1u64
+    if p.pos < p.source.len() {
+        let b: u8 = p.source.byte(p.pos)
+        if b == '\\' || b == '{' || b == '|' || b == '}' {
+            p.pos += 1u64
+            return b
+        }
+    }
+    fail .Syntax { offset: p.pos, expected: "`\\\\`, `\\{`, `\\|` or `\\}` after a backslash" }
+}
+
+priv fn Parser.parse_placeholder(mut p: Parser) -> PatternPart needs { Normalizer } fails { ParseError } {
+    let save: u64 = p.pos
+    p.expect_ascii('{', "`{`")?
+    p.skip_o()
+    let is_markup: bool = if p.pos < p.source.len() {
+        let b: u8 = p.source.byte(p.pos)
+        b == '#' || b == '/'
+    } else {
+        false
+    }
+    p.pos = save
+    if is_markup {
+        return .Markup(p.parse_markup()?)
+    }
+    .Expression(p.parse_expression_placeholder()?)
+}
+
+priv fn Parser.parse_expression_placeholder(mut p: Parser) -> Expression needs { Normalizer } fails { ParseError } {
+    p.expect_ascii('{', "`{`")?
+    p.skip_o()
+    let operand: Option<Operand> = match p.peek_char() {
+        .Some(c) if c == 0x24u32 => .Some(.Variable(p.parse_variable()?))
+        .Some(c) if c == 0x3Au32 => .None
+        .Some(c) if c == 0x7Cu32 || is_name_char(c) => .Some(.Literal(p.parse_literal()?))
+        _ => fail .Syntax { offset: p.pos, expected: "a literal, a variable or a function" }
+    }
+    let function: Option<FunctionRef> = if operand.is_none() {
+        .Some(p.parse_function()?)
+    } else {
+        let save: u64 = p.pos
+        if p.skip_s() && p.pos < p.source.len() && p.source.byte(p.pos) == ':' {
+            .Some(p.parse_function()?)
+        } else {
+            p.pos = save
+            .None
+        }
+    }
+    let attributes: Vec<Attribute> = p.parse_attributes()?
+    p.skip_o()
+    p.expect_ascii('}', "`}`")?
+    Expression {
+        operand: operand
+        function: function
+        attributes: attributes
+    }
+}
+
+priv fn Parser.parse_function(mut p: Parser) -> FunctionRef needs { Normalizer } fails { ParseError } {
+    p.expect_ascii(':', "`:`")?
+    let name: str = p.parse_identifier()?
+    let options: Vec<FunctionOption> = p.parse_options()?
+    FunctionRef {
+        name: name
+        options: options
+    }
+}
+
+priv fn Parser.parse_options(mut p: Parser) -> Vec<FunctionOption> needs { Normalizer } fails { ParseError } {
+    let options: Vec<FunctionOption> = []
+    loop {
+        let save: u64 = p.pos
+        let ok_start: bool = p.skip_s() && match p.peek_char() {
+            .Some(c) => is_name_start(c)
+            .None => false
+        }
+        if !ok_start {
+            p.pos = save
+            return options
+        }
+        let name: str = p.parse_identifier()?
+        p.skip_o()
+        p.expect_ascii('=', "`=`")?
+        p.skip_o()
+        let value: Operand = if p.pos < p.source.len() && p.source.byte(p.pos) == '$' {
+            .Variable(p.parse_variable()?)
+        } else {
+            .Literal(p.parse_literal()?)
+        }
+        options.push(FunctionOption { name: name, value: value })
+    }
+}
+
+priv fn Parser.parse_attributes(mut p: Parser) -> Vec<Attribute> needs { Normalizer } fails { ParseError } {
+    let attributes: Vec<Attribute> = []
+    loop {
+        let save: u64 = p.pos
+        if !p.skip_s() || p.pos >= p.source.len() || p.source.byte(p.pos) != '@' {
+            p.pos = save
+            return attributes
+        }
+        p.pos += 1u64
+        let name: str = p.parse_identifier()?
+        let after_name: u64 = p.pos
+        p.skip_o()
+        let value: Option<str> = if p.pos < p.source.len() && p.source.byte(p.pos) == '=' {
+            p.pos += 1u64
+            p.skip_o()
+            .Some(p.parse_literal()?)
+        } else {
+            p.pos = after_name
+            .None
+        }
+        attributes.push(Attribute { name: name, value: value })
+    }
+}
+
+priv fn Parser.parse_markup(mut p: Parser) -> Markup needs { Normalizer } fails { ParseError } {
+    p.expect_ascii('{', "`{`")?
+    p.skip_o()
+    let is_close: bool = p.pos < p.source.len() && p.source.byte(p.pos) == '/'
+    p.pos += 1u64
+    let name: str = p.parse_identifier()?
+    let options: Vec<FunctionOption> = p.parse_options()?
+    let attributes: Vec<Attribute> = p.parse_attributes()?
+    p.skip_o()
+    let kind: MarkupKind = if is_close {
+        .Close
+    } else if p.pos < p.source.len() && p.source.byte(p.pos) == '/' {
+        p.pos += 1u64
+        .Standalone
+    } else {
+        .Open
+    }
+    p.expect_ascii('}', "`}`")?
+    Markup {
+        kind: kind
+        name: name
+        options: options
+        attributes: attributes
+    }
+}
+
+priv fn Parser.parse_variable(mut p: Parser) -> str needs { Normalizer } fails { ParseError } {
+    p.expect_ascii('$', "`$$`")?
+    p.parse_name()?
+}
+
+priv fn Parser.parse_identifier(mut p: Parser) -> str needs { Normalizer } fails { ParseError } {
+    let first: str = p.parse_name()?
+    if p.pos < p.source.len() && p.source.byte(p.pos) == ':' {
+        let next_is_start: bool = match decode_at(p.source, p.pos + 1u64) {
+            .Some(d) => is_name_start(d.c)
+            .None => false
+        }
+        if next_is_start {
+            p.pos += 1u64
+            let second: str = p.parse_name()?
+            return "$first:$second"
+        }
+    }
+    first
+}
+
+priv fn Parser.parse_name(mut p: Parser) -> str needs { Normalizer } fails { ParseError } {
+    p.skip_bidi()
+    match p.peek_char() {
+        .Some(c) if is_name_start(c) => ()
+        _ => fail .Syntax { offset: p.pos, expected: "a name" }
+    }
+    let start: u64 = p.pos
+    loop (pos: u64 = p.pos) {
+        match decode_at(p.source, pos) {
+            .Some(d) if is_name_char(d.c) => continue(pos + d.len)
+            _ => {
+                p.pos = pos
+                break
+            }
+        }
+    }
+    let raw: str = slice_utf8(p.source, start, p.pos)
+    let normalized: str = Normalizer.normalize(raw)
+    p.skip_bidi()
+    normalized
+}
+
+priv fn Parser.parse_literal(mut p: Parser) -> str fails { ParseError } {
+    if p.pos < p.source.len() && p.source.byte(p.pos) == '|' {
+        p.pos += 1u64
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        loop {
+            let .Some(d) = p.peek() else {
+                fail .Syntax { offset: p.pos, expected: "`|` closing the literal" }
+            }
+            if d.c == 0x7Cu32 {
+                p.pos += 1u64
+                return buf.into_str() catch { std.Malformed { .. } => fail .Syntax { offset: p.pos, expected: "valid UTF-8" } }
+            } else if d.c == 0x5Cu32 {
+                let esc: u8 = p.parse_escape()?
+                buf.push_byte(esc)
+            } else if d.c == 0u32 {
+                fail .Syntax { offset: p.pos, expected: "a literal character; NUL is not allowed" }
+            } else {
+                buf.push_scalar(d.c)
+                p.pos += d.len
+            }
+        }
+    }
+    let start: u64 = p.pos
+    loop (pos: u64 = p.pos) {
+        match decode_at(p.source, pos) {
+            .Some(d) if is_name_char(d.c) => continue(pos + d.len)
+            _ => {
+                p.pos = pos
+                break
+            }
+        }
+    }
+    if p.pos == start {
+        fail .Syntax { offset: p.pos, expected: "a literal" }
+    }
+    slice_utf8(p.source, start, p.pos)
+}

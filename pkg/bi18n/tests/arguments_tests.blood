@@ -1,0 +1,83 @@
+namespace bi18n
+
+priv fn msg_arguments(source: str) -> Vec<str> needs { Normalizer } fails { ParseError } {
+    Message.parse(source)?.arguments()
+}
+
+test "a_simple_message_reads_its_placeholders" {
+    provide { IdentityNormalizer } {
+        assert msg_arguments("Hello!")?.is_empty()
+        let one: Vec<str> = msg_arguments(r"Hello, {$name}!")?
+        assert one.len() == 1u64 && one[0u64] == "name"
+        let two: Vec<str> = msg_arguments(r"{$b} and {$a :number} and {$b :string}")?
+        assert two.len() == 2u64 && two[0u64] == "a" && two[1u64] == "b"
+        assert msg_arguments("{|text|} {42 :number}")?.is_empty()
+    }
+}
+
+test "options_and_markup_read_arguments_too" {
+    provide { IdentityNormalizer } {
+        let a: Vec<str> = msg_arguments(r"{$amount :currency currency=$code minimumFractionDigits=2}")?
+        assert a.len() == 2u64 && a[0u64] == "amount" && a[1u64] == "code"
+        let b: Vec<str> = msg_arguments(r"{#link href=$url @title=|Help|}help{/link} {#img src=$src/}")?
+        assert b.len() == 2u64 && b[0u64] == "src" && b[1u64] == "url"
+    }
+}
+
+test "declarations_add_inputs_and_hide_locals" {
+    provide { IdentityNormalizer } {
+        let a: Vec<str> = msg_arguments(r".input {$count :number} {{Items}}")?
+        assert a.len() == 1u64 && a[0u64] == "count"
+        let b: Vec<str> = msg_arguments(r".local $total = {$price :number} {{{$total} for {$who}}}")?
+        assert b.len() == 2u64 && b[0u64] == "price" && b[1u64] == "who"
+        let c: Vec<str> = msg_arguments(
+            ".input {$$count :integer}\n.local $$shown = {$$count :number minimumFractionDigits=$$digits}\n.match $$count\none {{{$$shown} item}}\n* {{{$$shown} items}}",
+        )?
+        assert c.len() == 2u64 && c[0u64] == "count" && c[1u64] == "digits"
+    }
+}
+
+test "a_matcher_reads_its_selectors_and_every_variant" {
+    provide { IdentityNormalizer } {
+        let got: Vec<str> = msg_arguments(
+            ".input {$$n :number}\n.input {$$gender :string}\n.match $$n $$gender\none female {{{$$name} has one cat}}\n* * {{{$$name} has {$$n} cats, {$$extra}}}",
+        )?
+        assert got.len() == 4u64
+        assert got[0u64] == "extra"
+        assert got[1u64] == "gender"
+        assert got[2u64] == "n"
+        assert got[3u64] == "name"
+    }
+}
+
+test "precomposed_utf8_and_ascii_variable_names_work_without_nfc" {
+    provide { IdentityNormalizer } {
+        let got: Vec<str> = msg_arguments(r"{$count} {$čćđšž} {$ime}")?
+        assert got.len() == 3u64
+        assert got[0u64] == "count"
+        assert got[1u64] == "ime"
+        assert got[2u64] == "čćđšž"
+    }
+}
+
+test "doctest_syntax_arguments" {
+    provide { IdentityNormalizer } {
+        let msg: MessageSyntax = parse_syntax(
+            ".input {$$count :number}\n.local $$total = {$$price :number minimumFractionDigits=$$digits}\n.match $$count\none {{{#link href=$$url}One item{/link}, {$$total}}}\n*   {{{$$count} items, {$$total}}}",
+        )?
+        let got: Vec<str> = msg.arguments()
+        assert got.len() == 4u64
+        assert got[0u64] == "count"
+        assert got[1u64] == "digits"
+        assert got[2u64] == "price"
+        assert got[3u64] == "url"
+    }
+}
+
+test "doctest_args_new_with_get" {
+    provide { IdentityNormalizer } {
+        let a: Args = Args.new().with_str("name", "Ana").with_i64("count", 3i64)
+        assert a.get("name") == .Some(.String("Ana"))
+        assert a.get("count") == .Some(Value.from_i64(3i64))
+    }
+}

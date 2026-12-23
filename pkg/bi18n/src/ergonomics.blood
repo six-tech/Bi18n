@@ -1,0 +1,57 @@
+namespace bi18n
+
+/// Builds `Args` from `(name, value)` pairs, normalizing keys through `Normalizer`.
+/// Idiomatic Blood replacement for Rust's `args!` macro.
+pub fn args(pairs: [(str, Value)]) -> Args needs { Normalizer } {
+    let out: Args = Args.new()
+    for pair in pairs {
+        out.set(pair.0, pair.1.clone())
+    }
+    out
+}
+
+/// Formats message `id` using `tr` with empty arguments.
+pub fn t0(tr: Translator, id: str) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    tr.format(id, Args.new())
+}
+
+/// Formats message `id` using `tr` and `(name, value)` pairs.
+/// Idiomatic Blood replacement for Rust's `t!` macro.
+pub fn t(tr: Translator, id: str, pairs: [(str, Value)]) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    tr.format(id, args(pairs))
+}
+
+/// Formats message `id` using `tr` and pre-built `Args`.
+pub fn t_args(tr: Translator, id: str, a: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    tr.format(id, a)
+}
+
+/// Creates a `(name, Value.String)` pair for use with `args` / `t`.
+pub fn arg_str(name: str, value: str) -> (str, Value) {
+    (name.clone(), .String(value.clone()))
+}
+
+/// Creates a `(name, Value.Number)` pair from an `i64`.
+pub fn arg_i64(name: str, value: i64) -> (str, Value) {
+    (name.clone(), Value.from_i64(value))
+}
+
+/// Creates a `(name, Value.Number)` pair from an `f64`.
+pub fn arg_f64(name: str, value: f64) -> (str, Value) {
+    (name.clone(), Value.from_f64(value))
+}
+
+/// Creates a `(name, Value.Number)` pair from a `bintl.Number`.
+pub fn arg_num(name: str, move value: bintl.Number) -> (str, Value) {
+    (name.clone(), .Number(value))
+}
+
+/// Creates a `(name, Value.DateTime)` pair from a `bintl.DateTime`.
+pub fn arg_dt(name: str, value: bintl.DateTime) -> (str, Value) {
+    (name.clone(), .DateTime(value))
+}
+
+/// Creates a `(name, Value.Resolved)` pair from a `ResolvedValue`.
+pub fn arg_resolved(name: str, move value: ResolvedValue) -> (str, Value) {
+    (name.clone(), .Resolved(value))
+}

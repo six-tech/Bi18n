@@ -1,0 +1,512 @@
+namespace bi18n
+
+// Conformance flags packed into `CustomValue.flags`:
+// bits 0..1: kind (0 = :test:function, 1 = :test:select, 2 = :test:format)
+// bit 2: decimal_places == 1
+// bit 3: fails_format
+// bit 4: fails_select
+// `CustomValue.code` stores `f64.to_bits()` of the input value.
+
+priv fn test_val_kind(flags: u32) -> u32 {
+    flags & 3u32
+}
+
+priv fn pack_test_flags(kind: u32, dp1: bool, fails_fmt: bool, fails_sel: bool) -> u32 {
+    let f: u32 = kind & 3u32
+    if dp1 { f = f | 4u32 }
+    if fails_fmt { f = f | 8u32 }
+    if fails_sel { f = f | 16u32 }
+    f
+}
+
+priv fn parse_test_number_str(text: str) -> f64 fails { FunctionError } {
+    if text.is_empty()
+        || text.starts_with("+")
+        || text.starts_with(".")
+        || text.ends_with(".")
+        || text.starts_with("00")
+    {
+        fail .BadOperand("not a number")
+    }
+    let parsed_f64: Option<f64> = try std.num.parse_f64(text)
+    let .Some(num_f64) = parsed_f64 else {
+        fail .BadOperand("not a number")
+    }
+    let parsed_bintl: Option<bintl.Number> = try bintl.Number.parse(text)
+    if parsed_bintl.is_none() {
+        fail .BadOperand("not a number")
+    }
+    num_f64
+}
+
+priv fn format_test_value(cv: CustomValue) -> str fails { FunctionError } {
+    let kind: u32 = test_val_kind(cv.flags)
+    if kind == 1u32 {
+        fail .Failed("not-formattable")
+    }
+    if (cv.flags & 8u32) != 0u32 {
+        fail FunctionError.bad_option("fails", "a value that formats")
+    }
+    let input: f64 = std.f64.from_bits(cv.code)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if input < 0.0 {
+        out.push_byte('-')
+    }
+    let abs: f64 = if input < 0.0 { -input } else { input }
+    let int_part: f64 = std.f64.floor(abs)
+    out.push_i64(int_part.to_i64())
+    if (cv.flags & 4u32) != 0u32 {
+        out.push_byte('.')
+        let frac: f64 = std.f64.floor((abs - int_part) * 10.0)
+        out.push_i64(frac.to_i64())
+    }
+    out.into_str() catch { std.Malformed { .. } => "0" }
+}
+
+priv fn select_test_value(cv: CustomValue, keys: [str]) -> Option<Vec<u64>> {
+    let kind: u32 = test_val_kind(cv.flags)
+    if kind == 2u32 || (cv.flags & 16u32) != 0u32 {
+        return .None
+    }
+    let input: f64 = std.f64.from_bits(cv.code)
+    let dp1: bool = (cv.flags & 4u32) != 0u32
+    let order: Vec<u64> = []
+    if input == 1.0 && dp1 {
+        for i in 0u64..keys.len() {
+            if keys[i] == "1.0" {
+                order.push(i)
+            }
+        }
+        for i in 0u64..keys.len() {
+            if keys[i] == "1" {
+                order.push(i)
+            }
+        }
+    } else if input == 1.0 {
+        for i in 0u64..keys.len() {
+            if keys[i] == "1" {
+                order.push(i)
+            }
+        }
+    }
+    .Some(order)
+}
+
+priv layer ConformanceFunctions: CustomFunctions {
+    pub fn call(
+        name: str,
+        mut ctx: FunctionContext,
+        operand: Option<Value>,
+        options: Options,
+    ) -> Option<ResolvedValue> fails { FunctionError } {
+        let kind: u32 = match name {
+            "test:function" => 0u32
+            "test:select" => 1u32
+            "test:format" => 2u32
+            _ => return .None
+        }
+        let input: f64 = 0.0
+        let dp1: bool = false
+        let fails_fmt: bool = false
+        let fails_sel: bool = false
+
+        match operand {
+            .Some(.Resolved(.Custom(prev))) if prev.tag == "mf2-test" => {
+                input = std.f64.from_bits(prev.code)
+                dp1 = (prev.flags & 4u32) != 0u32
+                fails_fmt = (prev.flags & 8u32) != 0u32
+                fails_sel = (prev.flags & 16u32) != 0u32
+            }
+            .Some(.Number(num)) => {
+                input = num.to_f64()
+            }
+            .Some(.String(text)) => {
+                input = parse_test_number_str(text)?
+            }
+            .Some(.Resolved(res)) => {
+                let text: str = match res {
+                    .Text(t) => t
+                    .FallbackText => fail .BadOperand("the operand is a fallback")
+                    .Number(nv) => nv.format_text()
+                    .DateTime(dv) => dv.format_text()
+                    .Custom(cv) => format_test_value(cv)?
+                }
+                input = parse_test_number_str(text)?
+            }
+            .Some(.DateTime(_)) => fail .BadOperand("not a number")
+            .None => fail .BadOperand("no operand")
+        }
+
+        if options.raw_text("decimalPlaces") is .Some(places) {
+            match places {
+                "0" => dp1 = false
+                "1" => dp1 = true
+                _ => fail FunctionError.bad_option("decimalPlaces", "0 or 1")
+            }
+        }
+        if options.raw_text("fails") is .Some(fails_opt) {
+            match fails_opt {
+                "always" => {
+                    fails_fmt = true
+                    fails_sel = true
+                }
+                "format" => fails_fmt = true
+                "select" => fails_sel = true
+                "never" => ()
+                _ => ctx.report(FunctionError.bad_option("fails", "never, select, format or always"))
+            }
+        }
+
+        let cv: CustomValue = CustomValue {
+            tag: "mf2-test"
+            payload: ""
+            extra: ""
+            code: input.to_bits()
+            flags: pack_test_flags(kind, dp1, fails_fmt, fails_sel)
+        }
+        .Some(.Custom(cv))
+    }
+
+    pub fn format_custom(val: CustomValue) -> str fails { FunctionError } {
+        if val.tag == "mf2-test" {
+            return format_test_value(val)?
+        }
+        fail .Failed("unknown custom value")
+    }
+
+    pub fn select_custom(val: CustomValue, keys: [str]) -> Option<Vec<u64>> {
+        if val.tag == "mf2-test" {
+            return select_test_value(val, keys)
+        }
+        .None
+    }
+}
+
+priv fn format_error_type(err: FormatError) -> str {
+    match err {
+        .UnresolvedVariable(_) => "unresolved-variable"
+        .UnknownFunction(_) => "unknown-function"
+        .BadOperand { .. } => "bad-operand"
+        .BadOption { .. } => "bad-option"
+        .BadSelector(_) => "bad-selector"
+        .Function { reason, .. } => if reason == "not-formattable" { "not-formattable" } else { "message-function" }
+    }
+}
+
+priv fn parse_error_type(err: ParseError) -> str {
+    match err {
+        .Syntax { .. } => "syntax-error"
+        .DataModel(.VariantKeyMismatch) => "variant-key-mismatch"
+        .DataModel(.MissingFallbackVariant) => "missing-fallback-variant"
+        .DataModel(.MissingSelectorAnnotation(_)) => "missing-selector-annotation"
+        .DataModel(.DuplicateDeclaration(_)) => "duplicate-declaration"
+        .DataModel(.DuplicateOptionName(_)) => "duplicate-option-name"
+        .DataModel(.DuplicateVariant) => "duplicate-variant"
+    }
+}
+
+priv struct CaseProps {
+    src: str
+    desc: str
+    locale: str
+    bidi: str
+    params: Vec<(str, Value)>
+    exp: Option<str>
+    exp_errors: Option<Vec<str>>
+}
+
+priv fn empty_props() -> CaseProps {
+    CaseProps {
+        src: ""
+        desc: ""
+        locale: "en-US"
+        bidi: "none"
+        params: []
+        exp: .None
+        exp_errors: .None
+    }
+}
+
+priv fn clone_props(p: CaseProps) -> CaseProps {
+    CaseProps {
+        src: p.src.clone()
+        desc: p.desc.clone()
+        locale: p.locale.clone()
+        bidi: p.bidi.clone()
+        params: p.params.clone()
+        exp: p.exp.clone()
+        exp_errors: p.exp_errors.clone()
+    }
+}
+
+priv fn is_json_int_raw(raw: [u8]) -> bool {
+    for i in 0u64..raw.len() {
+        let b: u8 = raw[i]
+        if b == '.' || b == 'e' || b == 'E' {
+            return false
+        }
+    }
+    if raw.len() == 2u64 && raw[0u64] == '-' && raw[1u64] == '0' {
+        return false
+    }
+    true
+}
+
+priv fn parse_params_array(mut cur: std.json.Cursor) -> Vec<(str, Value)> fails { std.json.Bad, bintl.IntlError } {
+    let out: Vec<(str, Value)> = []
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        let p_name: str = ""
+        let p_type: str = ""
+        let p_str: Option<str> = .None
+        let p_num_i64: Option<i64> = .None
+        let p_num_f64: Option<f64> = .None
+        let p_bool: Option<bool> = .None
+        let elem_cur: std.json.Cursor = elem
+        loop {
+            let .Some(field) = elem_cur.next_field()? else { break }
+            let fk: str = field.key_str()?
+            let fv: std.json.Cursor = field.value
+            if fk == "name" {
+                p_name = fv.as_str()?
+            } else if fk == "type" {
+                p_type = fv.as_str()?
+            } else if fk == "value" {
+                match fv.kind()? {
+                    .Str => p_str = .Some(fv.as_str()?)
+                    .Bool => p_bool = .Some(fv.as_bool()?)
+                    .Number => {
+                        let raw: [u8] = fv.raw()?
+                        if is_json_int_raw(raw) {
+                            let iv: Option<i64> = try fv.as_i64()
+                            if iv is .Some(n) {
+                                p_num_i64 = .Some(n)
+                            } else {
+                                p_num_f64 = .Some(fv.as_f64()?)
+                            }
+                        } else {
+                            p_num_f64 = .Some(fv.as_f64()?)
+                        }
+                    }
+                    _ => fv.skip_value()?
+                }
+            } else {
+                fv.skip_value()?
+            }
+        }
+        let val: Value = match p_str {
+            .Some(s) => {
+                if p_type == "datetime" {
+                    .DateTime(bintl.DateTime.parse_iso_local(s)?)
+                } else {
+                    .String(s)
+                }
+            }
+            .None => match p_num_i64 {
+                .Some(n) => Value.from_i64(n)
+                .None => match p_num_f64 {
+                    .Some(f) => Value.from_f64(f)
+                    .None => match p_bool {
+                        .Some(b) => Value.from_bool(b)
+                        .None => .String("")
+                    }
+                }
+            }
+        }
+        out.push((p_name, val))
+    }
+    out
+}
+
+priv fn parse_exp_errors_array(mut cur: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        let ec: std.json.Cursor = elem
+        loop {
+            let .Some(field) = ec.next_field()? else { break }
+            let fk: str = field.key_str()?
+            let fv: std.json.Cursor = field.value
+            if fk == "type" {
+                out.push(fv.as_str()?)
+            } else {
+                fv.skip_value()?
+            }
+        }
+    }
+    out
+}
+
+priv fn read_case_props(mut obj: std.json.Cursor, base: CaseProps) -> CaseProps fails { std.json.Bad, bintl.IntlError } {
+    let p: CaseProps = clone_props(base)
+    loop {
+        let .Some(field) = obj.next_field()? else { break }
+        let fk: str = field.key_str()?
+        let fv: std.json.Cursor = field.value
+        if fk == "src" {
+            p.src = fv.as_str()?
+        } else if fk == "description" {
+            p.desc = fv.as_str()?
+        } else if fk == "locale" {
+            p.locale = fv.as_str()?
+        } else if fk == "bidiIsolation" {
+            p.bidi = fv.as_str()?
+        } else if fk == "params" {
+            p.params = parse_params_array(mut fv)?
+        } else if fk == "exp" {
+            p.exp = .Some(fv.as_str()?)
+        } else if fk == "expErrors" {
+            p.exp_errors = .Some(parse_exp_errors_array(mut fv)?)
+        } else {
+            fv.skip_value()?
+        }
+    }
+    p
+}
+
+priv fn check_conformance_file(path: str) -> (u64, u64, Vec<str>) needs { std.sys.Fs, Normalizer, CustomFunctions, bintl.CalendarSystem } fails { std.sys.IoError, std.Malformed, std.json.Bad, bintl.IntlError } {
+    let content: str = std.sys.Fs.read_text(path)?
+    let bytes: Vec<u8> = std.bytes.of_str(content)
+    let root1: std.json.Cursor = std.json.Cursor.new(bytes.view_of())
+    let defaults: CaseProps = empty_props()
+    loop {
+        let .Some(field) = root1.next_field()? else { break }
+        let fk: str = field.key_str()?
+        let fv: std.json.Cursor = field.value
+        if fk == "defaultTestProperties" {
+            defaults = read_case_props(mut fv, defaults)?
+        } else {
+            fv.skip_value()?
+        }
+    }
+
+    let ran: u64 = 0u64
+    let skipped_nfc: u64 = 0u64
+    let failures: Vec<str> = []
+    let found_tests: bool = false
+
+    let root2: std.json.Cursor = std.json.Cursor.new(bytes.view_of())
+    loop {
+        let .Some(field) = root2.next_field()? else { break }
+        let fk: str = field.key_str()?
+        let tc: std.json.Cursor = field.value
+        if fk != "tests" {
+            tc.skip_value()?
+            continue
+        }
+        found_tests = true
+        loop {
+            let .Some(case_cur) = tc.next_elem()? else { break }
+            let props: CaseProps = read_case_props(mut case_cur, defaults)?
+            if props.desc.starts_with("NFC:") {
+                skipped_nfc += 1u64
+                continue
+            }
+            ran += 1u64
+            let loc: bintl.Locale = bintl.parse_locale(props.locale)?
+            let bidi: BidiIsolation = if props.bidi == "default" { .Default } else { .None }
+            let a: Args = Args.new()
+            for pair in props.params {
+                a.set(pair.0, pair.1.clone())
+            }
+            let got_text: Option<str> = .None
+            let got_errors: Vec<str> = []
+            match (try Message.parse(props.src)) {
+                .Ok(msg) => {
+                    let res: Formatted<str> = MessageFormatter.new(loc).with_bidi_isolation(bidi).format(msg, a)
+                    got_text = .Some(res.text)
+                    for e in res.errors {
+                        got_errors.push(format_error_type(e))
+                    }
+                }
+                .Err(pe) => {
+                    got_errors.push(parse_error_type(pe))
+                }
+            }
+            let bad: bool = false
+            let detail: std.bytes.Bytes = std.bytes.Bytes.new()
+            if props.exp is .Some(expected) {
+                if got_text != .Some(expected.clone()) {
+                    bad = true
+                    let gt: str = got_text ?? "<parse-error>"
+                    detail.push_str("text=`$gt` expected=`$expected`")
+                }
+            }
+            if props.exp_errors is .Some(exp_errs) {
+                exp_errs.sort()
+                got_errors.sort()
+                if got_errors != exp_errs {
+                    if bad { detail.push_str("; ") }
+                    bad = true
+                    detail.push_str("errors=[")
+                    detail.push_str(std.text.join(got_errors, ","))
+                    detail.push_str("] expected=[")
+                    detail.push_str(std.text.join(exp_errs, ","))
+                    detail.push_str("]")
+                }
+            }
+            if bad {
+                let dstr: str = detail.into_str() catch { std.Malformed { .. } => "mismatch" }
+                failures.push("$path: ${props.src}: $dstr")
+            }
+        }
+    }
+    if !found_tests {
+        return (0u64, 0u64, ["$path: missing tests array"])
+    }
+    (ran, skipped_nfc, failures)
+}
+
+priv fn collect_conformance_files() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base: str = if std.sys.Fs.exists("pkg/bi18n/tests/conformance")? {
+        "pkg/bi18n/tests/conformance"
+    } else {
+        "Bi18n/pkg/bi18n/tests/conformance"
+    }
+    let files: Vec<str> = []
+    let top: Vec<std.sys.DirEntry> = std.sys.Fs.list(base)?
+    for e in top {
+        if e.name.ends_with(".json") {
+            files.push("$base/${e.name}")
+        }
+    }
+    let fn_dir: str = "$base/functions"
+    let sub: Vec<std.sys.DirEntry> = std.sys.Fs.list(fn_dir)?
+    for e in sub {
+        if e.name.ends_with(".json") {
+            files.push("$fn_dir/${e.name}")
+        }
+    }
+    files.sort()
+    files
+}
+
+test "the_working_groups_suite_passes" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, IdentityNormalizer, ConformanceFunctions, bintl.GregorianCalendar } {
+        let files: Vec<str> = collect_conformance_files()?
+        assert files.len() == 16u64
+        let total_ran: u64 = 0u64
+        let total_nfc_skipped: u64 = 0u64
+        let all_failures: Vec<str> = []
+        for f in files {
+            let res: (u64, u64, Vec<str>) = check_conformance_file(f)?
+            total_ran += res.0
+            total_nfc_skipped += res.1
+            for msg in res.2 {
+                all_failures.push(msg.clone())
+            }
+        }
+        if !all_failures.is_empty() {
+            std.sys.Stdio.eprintln("${all_failures.len()} conformance failures (ran=$total_ran, nfc_skipped=$total_nfc_skipped):\n${std.text.join(all_failures, "\n")}")
+            assert false
+        }
+        if total_nfc_skipped != 12u64 {
+            std.sys.Stdio.eprintln("expected 12 NFC-prefixed cases skipped, got $total_nfc_skipped")
+            assert false
+        }
+        if total_ran != 450u64 {
+            std.sys.Stdio.eprintln("expected 450 default WG conformance cases, got $total_ran")
+            assert false
+        }
+    }
+}

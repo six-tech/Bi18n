@@ -1,0 +1,344 @@
+namespace bi18n
+
+/// Opaque payload carried by `ResolvedValue.Custom` for app/test-defined MF2 functions.
+@derive(Eq)
+pub struct CustomValue {
+    pub tag: str
+    pub payload: str
+    pub extra: str
+    pub code: u64
+    pub flags: u32
+}
+
+/// Convenience constructor for simple custom values carrying a tag and text payload.
+pub fn CustomValue.new(tag: str, payload: str) -> CustomValue {
+    CustomValue {
+        tag: tag.clone()
+        payload: payload.clone()
+        extra: ""
+        code: 0u64
+        flags: 0u32
+    }
+}
+
+/// Closed sum of resolved MF2 values replacing Rust's `Arc<dyn ResolvedValue>` + `Any`.
+@derive(Eq)
+pub enum ResolvedValue {
+    /// Text resolved by `:string` or a literal.
+    Text(str)
+    /// A fallback operand passed through `:string`: formats as error and selects no keys.
+    FallbackText
+    /// A number resolved by `:number`, `:integer`, `:offset`, `:percent`, or `:currency`.
+    Number(NumberValue)
+    /// A date/time resolved by `:date`, `:time`, or `:datetime`.
+    DateTime(DateTimeValue)
+    /// A custom value created by `service CustomFunctions`.
+    Custom(CustomValue)
+}
+
+/// Why a function could not resolve, format, or select its operand.
+@derive(Eq)
+pub enum FunctionError {
+    /// Operand is missing or incompatible with the function.
+    BadOperand(str)
+    /// An option value is invalid.
+    BadOption {
+        /// Option name.
+        option: str
+        /// Reason the option was rejected.
+        reason: str
+    }
+    /// Any other function failure (e.g. `"not-formattable"`).
+    Failed(str)
+}
+
+/// Builds a `FunctionError.BadOption` for `option` stating what was expected.
+pub fn FunctionError.bad_option(option: str, wanted: str) -> FunctionError {
+    .BadOption {
+        option: option.clone()
+        reason: "expected $wanted"
+    }
+}
+
+/// Formats a `FunctionError` as human-readable text.
+pub fn FunctionError.to_str(err: FunctionError) -> str {
+    match err {
+        .BadOperand(reason) => "bad operand: $reason"
+        .BadOption { option, reason } => "bad option `$option`: $reason"
+        .Failed(reason) => reason.clone()
+    }
+}
+
+impl std.Show for FunctionError {
+    pub fn show(err: FunctionError, mut out: str) {
+        out.push(err.to_str())
+    }
+}
+
+/// One resolved function option entry.
+@derive(Eq)
+pub struct OptionEntry {
+    pub name: str
+    pub value: Value
+    pub is_literal: bool
+}
+
+/// A function's resolved options in source order.
+@derive(Eq)
+pub struct Options {
+    priv entries: Vec<OptionEntry>
+}
+
+/// Creates empty `Options`.
+pub fn Options.new() -> Options {
+    Options { entries: [] }
+}
+
+/// Appends a resolved option entry.
+pub fn Options.push(mut opts: Options, name: str, move value: Value, is_literal: bool) {
+    opts.entries.push(OptionEntry {
+        name: name.clone()
+        value: value
+        is_literal: is_literal
+    })
+}
+
+/// Returns the value of option `name`, if present.
+pub fn Options.get(opts: Options, name: str) -> Option<Value> {
+    for entry in opts.entries {
+        if entry.name == name {
+            return .Some(entry.value.clone())
+        }
+    }
+    .None
+}
+
+/// Whether option `name` came from a literal in the message rather than a variable.
+pub fn Options.is_literal(opts: Options, name: str) -> bool {
+    for entry in opts.entries {
+        if entry.name == name {
+            return entry.is_literal
+        }
+    }
+    false
+}
+
+/// Returns option `name` as text without invoking `CustomFunctions` (safe inside `CustomFunctions` layers).
+pub fn Options.raw_text(opts: Options, name: str) -> Option<str> {
+    let .Some(val) = opts.get(name) else { return .None }
+    match val {
+        .String(text) => .Some(text)
+        .Number(num) => .Some(num.to_str())
+        .DateTime(_) => .None
+        .Resolved(.Text(text)) => .Some(text)
+        .Resolved(.Number(nv)) => .Some(nv.operand().to_str())
+        .Resolved(.DateTime(dv)) => .Some(dv.format_text())
+        .Resolved(_) => .None
+    }
+}
+
+/// Returns option `name` as text (plain text, number digits, or resolved value's formatted text).
+pub fn Options.text(opts: Options, name: str) -> Option<str> needs { CustomFunctions } {
+    let .Some(val) = opts.get(name) else { return .None }
+    match val {
+        .String(text) => .Some(text)
+        .Number(num) => .Some(num.to_str())
+        .DateTime(_) => .None
+        .Resolved(res) => match res {
+            .Number(nv) => .Some(nv.operand().to_str())
+            _ => (try res.format()).ok()
+        }
+    }
+}
+
+/// Returns all `(name, value)` entries in source order.
+pub fn Options.entries(opts: Options) -> Vec<(str, Value)> {
+    let out: Vec<(str, Value)> = []
+    for entry in opts.entries {
+        out.push((entry.name.clone(), entry.value.clone()))
+    }
+    out
+}
+
+/// Context passed to built-in and custom MF2 functions.
+pub struct FunctionContext {
+    priv locale: bintl.Locale
+    priv operand_is_fallback: bool
+    priv reported: Vec<FunctionError>
+}
+
+/// Creates a new `FunctionContext`.
+pub fn FunctionContext.new(locale: bintl.Locale, operand_is_fallback: bool) -> FunctionContext {
+    FunctionContext {
+        locale: locale.clone()
+        operand_is_fallback: operand_is_fallback
+        reported: []
+    }
+}
+
+/// Whether the operand came from a failed variable/expression fallback.
+pub fn FunctionContext.operand_is_fallback(ctx: FunctionContext) -> bool {
+    ctx.operand_is_fallback
+}
+
+/// The active formatting locale.
+pub fn FunctionContext.locale(ctx: FunctionContext) -> bintl.Locale {
+    ctx.locale.clone()
+}
+
+/// Reports a non-fatal diagnostic while still returning a resolved value.
+pub fn FunctionContext.report(mut ctx: FunctionContext, move err: FunctionError) {
+    ctx.reported.push(err)
+}
+
+/// Returns all diagnostics reported during function evaluation.
+pub fn FunctionContext.take_reported(mut ctx: FunctionContext) -> Vec<FunctionError> {
+    std.mem.take(mut ctx.reported)
+}
+
+/// Pluggable custom MF2 functions seam (default `NoCustomFunctions`; tests provide `ConformanceFunctions`).
+pub service CustomFunctions default NoCustomFunctions {
+    fn call(
+        name: str,
+        mut ctx: FunctionContext,
+        operand: Option<Value>,
+        options: Options,
+    ) -> Option<ResolvedValue> fails { FunctionError }
+    fn format_custom(val: CustomValue) -> str fails { FunctionError }
+    fn select_custom(val: CustomValue, keys: [str]) -> Option<Vec<u64>>
+}
+
+/// Default layer with no custom functions registered.
+pub layer NoCustomFunctions: CustomFunctions {
+    pub fn call(
+        name: str,
+        mut ctx: FunctionContext,
+        operand: Option<Value>,
+        options: Options,
+    ) -> Option<ResolvedValue> fails { FunctionError } {
+        .None
+    }
+
+    pub fn format_custom(val: CustomValue) -> str fails { FunctionError } {
+        fail .Failed("no custom function formatter for `${val.tag}`")
+    }
+
+    pub fn select_custom(val: CustomValue, keys: [str]) -> Option<Vec<u64>> {
+        .None
+    }
+}
+
+/// The 9 built-in MF2 functions dispatched directly without heap closures.
+@derive(Copy, Eq)
+pub enum BuiltinFunction {
+    String
+    Number
+    Integer
+    Offset
+    Percent
+    Currency
+    Date
+    Time
+    DateTime
+}
+
+/// Resolves a function name (without `:`) to a built-in function, if known.
+pub fn lookup_builtin_function(name: str) -> Option<BuiltinFunction> {
+    match name {
+        "string" => .Some(.String)
+        "number" => .Some(.Number)
+        "integer" => .Some(.Integer)
+        "offset" => .Some(.Offset)
+        "percent" => .Some(.Percent)
+        "currency" => .Some(.Currency)
+        "date" => .Some(.Date)
+        "time" => .Some(.Time)
+        "datetime" => .Some(.DateTime)
+        _ => .None
+    }
+}
+
+/// Evaluates a built-in MF2 function directly.
+pub fn call_builtin_function(
+    func: BuiltinFunction,
+    mut ctx: FunctionContext,
+    operand: Option<Value>,
+    options: Options,
+) -> ResolvedValue needs { CustomFunctions, bintl.CalendarSystem } fails { FunctionError } {
+    match func {
+        .String => eval_string_function(ctx, operand)?
+        .Number => .Number(eval_number_function(.Number, mut ctx, operand, options)?)
+        .Integer => .Number(eval_number_function(.Integer, mut ctx, operand, options)?)
+        .Offset => .Number(eval_number_function(.Offset, mut ctx, operand, options)?)
+        .Percent => .Number(eval_number_function(.Percent, mut ctx, operand, options)?)
+        .Currency => .Number(eval_number_function(.Currency, mut ctx, operand, options)?)
+        .Date => .DateTime(eval_datetime_function(.Date, mut ctx, operand, options)?)
+        .Time => .DateTime(eval_datetime_function(.Time, mut ctx, operand, options)?)
+        .DateTime => .DateTime(eval_datetime_function(.DateTime, mut ctx, operand, options)?)
+    }
+}
+
+/// Formats a `ResolvedValue` to text.
+pub fn ResolvedValue.format(val: ResolvedValue) -> str needs { CustomFunctions } fails { FunctionError } {
+    match val {
+        .Text(text) => text.clone()
+        .FallbackText => fail .BadOperand("the operand is a fallback")
+        .Number(nv) => nv.format_text()
+        .DateTime(dv) => dv.format_text()
+        .Custom(cv) => CustomFunctions.format_custom(cv)?
+    }
+}
+
+/// Returns the known writing direction of `val`, or `.None` when unknown (including plain text).
+pub fn ResolvedValue.direction(val: ResolvedValue) -> Option<bintl.Direction> {
+    match val {
+        .Text(_) => .None
+        .FallbackText => .None
+        .Number(nv) => .Some(nv.direction())
+        .DateTime(dv) => .Some(dv.direction())
+        .Custom(_) => .None
+    }
+}
+
+/// Returns the indices of `keys` matched by `val`, best first, or `.None` when `val` cannot select.
+pub fn ResolvedValue.select(val: ResolvedValue, keys: [str]) -> Option<Vec<u64>> needs { Normalizer, CustomFunctions } {
+    match val {
+        .Text(text) => .Some(select_text_value(text, keys))
+        .FallbackText => .Some([])
+        .Number(nv) => nv.select_keys(keys)
+        .DateTime(_) => .None
+        .Custom(cv) => CustomFunctions.select_custom(cv, keys)
+    }
+}
+
+/// Selects matching literal key index for `:string` / plain text using `Normalizer`.
+pub fn select_text_value(text: str, keys: [str]) -> Vec<u64> needs { Normalizer } {
+    let wanted: str = Normalizer.normalize(text)
+    for i in 0u64..keys.len() {
+        if Normalizer.normalize(keys[i]) == wanted {
+            let hit: Vec<u64> = []
+            hit.push(i)
+            return hit
+        }
+    }
+    []
+}
+
+priv fn eval_string_function(
+    ctx: FunctionContext,
+    operand: Option<Value>,
+) -> ResolvedValue needs { CustomFunctions } fails { FunctionError } {
+    if ctx.operand_is_fallback() {
+        return .FallbackText
+    }
+    let .Some(op) = operand else {
+        fail .BadOperand("`:string` needs an operand")
+    }
+    let text: str = match op {
+        .String(s) => s.clone()
+        .Number(n) => n.to_str()
+        .DateTime(_) => fail .BadOperand("`:string` does not take a date")
+        .Resolved(res) => res.format()?
+    }
+    .Text(text)
+}

@@ -1,0 +1,144 @@
+namespace bi18n
+
+priv fn fmt_ok(tag: str, source: str, a: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, ParseError } {
+    let formatted: Formatted<str> = MessageFormatter.new(bintl.parse_locale(tag)?).format(Message.parse(source)?, a)
+    assert formatted.errors.is_empty()
+    formatted.text
+}
+
+priv layer ShoutFunctions: CustomFunctions {
+    pub fn call(
+        name: str,
+        mut ctx: FunctionContext,
+        operand: Option<Value>,
+        options: Options,
+    ) -> Option<ResolvedValue> fails { FunctionError } {
+        if name != "my:shout" {
+            return .None
+        }
+        let .Some(.String(text)) = operand else {
+            fail .BadOperand("text")
+        }
+        let mark: str = options.raw_text("mark") ?? ""
+        let combined: str = "$text$mark"
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let pos: u64 = 0u64
+        while pos < combined.len() {
+            let d: std.text.Decoded = std.text.decode_char(combined, pos)
+            out.push_scalar(std.text.upper_char(d.c))
+            pos += d.len
+        }
+        let upper: str = out.into_str() catch { std.Malformed { .. } => combined }
+        .Some(.Custom(CustomValue.new("shout", upper)))
+    }
+
+    pub fn format_custom(val: CustomValue) -> str fails { FunctionError } {
+        if val.tag == "shout" {
+            return val.payload.clone()
+        }
+        fail .Failed("unknown custom value")
+    }
+
+    pub fn select_custom(val: CustomValue, keys: [str]) -> Option<Vec<u64>> {
+        .None
+    }
+}
+
+test "number_options" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let n: Args = Args.new().with_f64("n", 1234.5678)
+        assert fmt_ok("en", r"{$n :number}", n)? == "1,234.568"
+        assert fmt_ok("de", r"{$n :number maximumFractionDigits=1}", n)? == "1.234,6"
+        assert fmt_ok("en", r"{$n :number useGrouping=never minimumFractionDigits=5}", n)? == "1234.56780"
+        assert fmt_ok("en", r"{$n :number signDisplay=always}", n)? == "+1,234.568"
+        assert fmt_ok("en", r"{$n :integer}", n)? == "1,235"
+        assert fmt_ok("en", "{7 :number minimumIntegerDigits=3}", Args.new())? == "007"
+        let digits: Args = Args.new().with_i64("n", 2i64).with_i64("digits", 2i64)
+        assert fmt_ok("en", r"{$n :number minimumFractionDigits=$digits}", digits)? == "2.00"
+    }
+}
+
+test "percent_and_currency" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        assert fmt_ok("en", r"{$n :percent}", Args.new().with_f64("n", 0.256))? == "26%"
+        assert fmt_ok("en", r"{$n :number style=percent}", Args.new().with_f64("n", 0.5))? == "50%"
+        assert fmt_ok("de-DE", r"{$n :currency currency=EUR}", Args.new().with_f64("n", 9.5))? == "9,50\u{a0}€"
+        assert fmt_ok("en-US", r"{$n :number style=currency currency=USD}", Args.new().with_i64("n", 3i64))? == "$3.00"
+    }
+}
+
+test "dates_and_times" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let dt: bintl.DateTime = bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?
+        let when: Args = Args.new().with_datetime("when", dt)
+        assert fmt_ok("en-US", r"{$when :date}", when)? == "Oct 27, 2026"
+        assert fmt_ok("en-US", r"{$when :date style=full}", when)? == "Tuesday, October 27, 2026"
+        assert fmt_ok("en-US", r"{$when :date fields=month-day length=long}", when)? == "October 27"
+        assert fmt_ok("en-US", r"{$when :time}", when)? == "3:45\u{202f}PM"
+        assert fmt_ok("en-US", r"{$when :time precision=second hour12=false}", when)? == "15:45:30"
+        assert fmt_ok("de-DE", r"{$when :datetime dateStyle=long timeStyle=short}", when)? == "27. Oktober 2026 um 15:45"
+        assert fmt_ok("en-US", "{|2026-01-02| :date length=short}", Args.new())? == "1/2/26"
+        assert fmt_ok("en-US", "{|2026-01-02T09:05| :time}", Args.new())? == "9:05\u{202f}AM"
+        assert fmt_ok("en-US", r"{$when}", when)? == "Oct 27, 2026, 3:45\u{202f}PM"
+        assert fmt_ok("en-US-u-hc-h23", r"{$when :time}", when)? == "15:45"
+    }
+}
+
+test "bad_operands_fall_back_and_bad_options_are_ignored" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let fmt: MessageFormatter = MessageFormatter.new(bintl.parse_locale("en")?)
+        let r1: Formatted<str> = fmt.format(
+            Message.parse(r"{$n :number} {|2026-13-01| :date}")?,
+            Args.new().with_str("n", "abc"),
+        )
+        assert r1.text == r"{$n} {|2026-13-01|}"
+        assert r1.errors.len() == 2u64
+        assert r1.errors[0u64] is .BadOperand { .. }
+        assert r1.errors[1u64] is .BadOperand { .. }
+
+        let r2: Formatted<str> = fmt.format(
+            Message.parse(r"{$n :number select=sideways useGrouping=nope}")?,
+            Args.new().with_i64("n", 1234i64),
+        )
+        assert r2.text == "1,234"
+        assert r2.errors.len() == 2u64
+        assert r2.errors[0u64] is .BadOption { option: "useGrouping", .. }
+
+        let r3: Formatted<str> = fmt.format(
+            Message.parse(r"{$n :currency}")?,
+            Args.new().with_i64("n", 1i64),
+        )
+        assert r3.errors[0u64] is .BadOperand { function: "currency", .. }
+    }
+}
+
+test "offset_adds_and_subtracts" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        assert fmt_ok("en", "{41 :offset add=1}", Args.new())? == "42"
+        assert fmt_ok(
+            "en",
+            r".local $n = {$x :number minimumFractionDigits=1} {{{$n :offset subtract=1}}}",
+            Args.new().with_i64("x", 3i64),
+        )? == "2.0"
+        let ord: str = r".input {$i :number select=ordinal} .local $n = {$i :offset add=1} .match $n one {{{$n}st}} two {{{$n}nd}} * {{{$n}th}}"
+        let res: Formatted<str> = MessageFormatter.new(bintl.parse_locale("en")?).format(
+            Message.parse(ord)?,
+            Args.new().with_i64("i", 1i64),
+        )
+        assert res.text == "2th"
+        assert res.errors.len() == 2u64
+        assert res.errors[0u64] is .BadOption { .. }
+        assert res.errors[1u64] is .BadSelector(_)
+    }
+}
+
+test "an_apps_own_functions" {
+    provide { IdentityNormalizer, ShoutFunctions, bintl.GregorianCalendar } {
+        let fmt: MessageFormatter = MessageFormatter.new(bintl.parse_locale("en")?)
+        let msg: Message = Message.parse(r"{$x :my:shout mark=|!|}")?
+        assert fmt.format(msg, Args.new().with_str("x", "hey")).text == "HEY!"
+        let a: Args = Args.new().with("x", Value.from_resolved(.Text("ready")))
+        assert fmt.format(Message.parse(r"{$x} {$x :string}")?, a).text == "ready ready"
+    }
+    assert lookup_builtin_function("my:shout").is_none()
+}

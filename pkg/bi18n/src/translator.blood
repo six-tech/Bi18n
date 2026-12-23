@@ -1,0 +1,279 @@
+namespace bi18n
+
+/// What `Translator.format` displays when no bundle in the lookup chain has a message.
+@derive(Copy, Eq)
+pub enum MissingMessage {
+    /// Displays the message id itself.
+    Id
+    /// Displays the empty string.
+    Empty
+}
+
+/// Why `Translator.try_format` could not produce a clean formatted message.
+@derive(Eq)
+pub enum TranslateError {
+    /// No bundle in the lookup chain contains the message id.
+    Missing(str)
+    /// The message formatted with fallbacks because of runtime errors.
+    Format {
+        /// The message id.
+        id: str
+        /// Formatted output including fallbacks.
+        text: str
+        /// Errors collected during formatting.
+        errors: Vec<FormatError>
+    }
+}
+
+/// Formats a `TranslateError` as human-readable text.
+pub fn TranslateError.to_str(err: TranslateError) -> str {
+    match err {
+        .Missing(id) => "no message `$id`"
+        .Format { id, errors, .. } => {
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            out.push_str("message `$id`:")
+            for e in errors {
+                out.push_byte(' ')
+                out.push_str(e.to_str())
+                out.push_byte(';')
+            }
+            out.into_str() catch { std.Malformed { .. } => "message `$id`" }
+        }
+    }
+}
+
+impl std.Show for TranslateError {
+    pub fn show(err: TranslateError, mut out: str) {
+        out.push(err.to_str())
+    }
+}
+
+/// An app's translations: a bundle per locale, the user's locale, fallbacks, and default locale.
+pub struct Translator {
+    priv bundles: Vec<Bundle>
+    priv default_locale: bintl.Locale
+    priv fallbacks: Vec<bintl.Locale>
+    priv locale: bintl.Locale
+    priv chain: Vec<u64>
+    priv bidi: BidiIsolation
+    priv missing: MissingMessage
+}
+
+/// Creates a translator with no bundles whose default and active locale is `default_locale`.
+pub fn Translator.new(default_locale: bintl.Locale) -> Translator {
+    Translator {
+        bundles: []
+        default_locale: default_locale.clone()
+        fallbacks: []
+        locale: default_locale.clone()
+        chain: []
+        bidi: .None
+        missing: .Id
+    }
+}
+
+/// Adds `bundle`, merging into an existing bundle if the locale already exists.
+pub fn Translator.add_bundle(mut tr: Translator, move bundle: Bundle) {
+    let loc: bintl.Locale = bundle.locale()
+    let found: Option<u64> = .None
+    for i in 0u64..tr.bundles.len() {
+        if tr.bundles[i].locale() == loc {
+            found = .Some(i)
+            break
+        }
+    }
+    match found {
+        .Some(idx) => {
+            let ex_opt: Option<Bundle> = try tr.bundles.replace(idx, Bundle.new(loc))
+            if ex_opt is .Some(existing) {
+                existing.merge(bundle)
+                let _old: Option<Bundle> = try tr.bundles.replace(idx, existing)
+            }
+        }
+        .None => tr.bundles.push(bundle)
+    }
+    tr.relink()
+}
+
+/// Returns the bundles in insertion order.
+pub fn Translator.bundles(tr: Translator) -> Vec<Bundle> {
+    tr.bundles.clone()
+}
+
+/// Returns the locales for which bundles are registered.
+pub fn Translator.available_locales(tr: Translator) -> Vec<bintl.Locale> {
+    let out: Vec<bintl.Locale> = []
+    for b in tr.bundles {
+        out.push(b.locale())
+    }
+    out
+}
+
+/// Returns the active user locale.
+pub fn Translator.locale(tr: Translator) -> bintl.Locale {
+    tr.locale.clone()
+}
+
+/// Sets the active user locale and rebuilds the lookup chain.
+pub fn Translator.set_locale(mut tr: Translator, move locale: bintl.Locale) {
+    tr.locale = locale
+    tr.relink()
+}
+
+/// Returns the default fallback locale.
+pub fn Translator.default_locale(tr: Translator) -> bintl.Locale {
+    tr.default_locale.clone()
+}
+
+/// Sets intermediate fallback locales tried after the active locale and before default.
+pub fn Translator.set_fallbacks(mut tr: Translator, move fallbacks: Vec<bintl.Locale>) {
+    tr.fallbacks = fallbacks
+    tr.relink()
+}
+
+/// Sets the bidi isolation strategy.
+pub fn Translator.set_bidi_isolation(mut tr: Translator, bidi: BidiIsolation) {
+    tr.bidi = bidi
+}
+
+/// Sets how missing messages are rendered by `format`.
+pub fn Translator.set_missing_message(mut tr: Translator, missing: MissingMessage) {
+    tr.missing = missing
+}
+
+/// Returns the bundle locales in active lookup order.
+pub fn Translator.lookup_chain(tr: Translator) -> Vec<bintl.Locale> {
+    let out: Vec<bintl.Locale> = []
+    for idx in tr.chain {
+        out.push(tr.bundles[idx].locale())
+    }
+    out
+}
+
+/// Whether any bundle in the lookup chain contains `id`.
+pub fn Translator.contains(tr: Translator, id: str) -> bool {
+    tr.find_bundle_index(id).is_some()
+}
+
+/// Formats `id` with `args`; missing messages obey `MissingMessage` and errors render fallbacks.
+pub fn Translator.format(tr: Translator, id: str, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    match (try tr.try_format(id, args)) {
+        .Ok(text) => text
+        .Err(.Format { text, .. }) => text
+        .Err(.Missing(_)) => match tr.missing {
+            .Id => id.clone()
+            .Empty => ""
+        }
+    }
+}
+
+/// Formats `id` with `args`, failing with `TranslateError` if missing or formatted with errors.
+pub fn Translator.try_format(tr: Translator, id: str, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } fails { TranslateError } {
+    let .Some(b_idx) = tr.find_bundle_index(id) else {
+        fail .Missing(id.clone())
+    }
+    let b: Bundle = tr.bundles[b_idx]
+    let .Some(msg) = b.get(id) else {
+        fail .Missing(id.clone())
+    }
+    let fmt: MessageFormatter = tr.formatter_for(b.locale())
+    let res: Formatted<str> = fmt.format(msg, args)
+    if res.errors.is_empty() {
+        res.text
+    } else {
+        fail .Format {
+            id: id.clone()
+            text: res.text
+            errors: res.errors
+        }
+    }
+}
+
+/// Formats `id` as `Part`s, returning `.None` if no bundle in the chain defines `id`.
+pub fn Translator.format_to_parts(tr: Translator, id: str, args: Args) -> Option<Formatted<Vec<Part>>> needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+    let .Some(b_idx) = tr.find_bundle_index(id) else { return .None }
+    let b: Bundle = tr.bundles[b_idx]
+    let .Some(msg) = b.get(id) else { return .None }
+    let fmt: MessageFormatter = tr.formatter_for(b.locale())
+    .Some(fmt.format_to_parts(msg, args))
+}
+
+priv fn Translator.find_bundle_index(tr: Translator, id: str) -> Option<u64> {
+    for idx in tr.chain {
+        if tr.bundles[idx].contains(id) {
+            return .Some(idx)
+        }
+    }
+    .None
+}
+
+priv fn Translator.formatter_for(tr: Translator, bundle_locale: bintl.Locale) -> MessageFormatter {
+    let eff: bintl.Locale = if bundle_locale.language == tr.locale.language {
+        tr.locale.clone()
+    } else {
+        let loc: bintl.Locale = bundle_locale.clone()
+        loc.u_extensions = tr.locale.u_extensions.clone()
+        loc
+    }
+    MessageFormatter.new(eff).with_bidi_isolation(tr.bidi)
+}
+
+priv fn unknown_locale() -> bintl.Locale {
+    bintl.Locale {
+        language: "und"
+        script: .None
+        territory: .None
+        u_extensions: []
+    }
+}
+
+priv fn same_locale_core(a: bintl.Locale, b: bintl.Locale) -> bool {
+    a.language == b.language && a.script == b.script && a.territory == b.territory
+}
+
+priv fn push_chain_for(target: bintl.Locale, available: [bintl.Locale], mut chain: Vec<u64>) {
+    let req: Vec<bintl.Locale> = []
+    req.push(target.clone())
+    let step: Option<bintl.Locale> = .Some(bintl.negotiate(req, available, unknown_locale()))
+    loop {
+        let .Some(found) = step else { break }
+        step = .None
+        for i in 0u64..available.len() {
+            if same_locale_core(available[i], found) {
+                if !chain.contains(i) {
+                    chain.push(i)
+                }
+                break
+            }
+        }
+        if found.territory.is_some() {
+            let parent: bintl.Locale = bintl.Locale {
+                language: found.language.clone()
+                script: found.script.clone()
+                territory: .None
+                u_extensions: []
+            }
+            let has_parent: bool = for cand in available {
+                if same_locale_core(cand, parent) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if has_parent {
+                step = .Some(parent)
+            }
+        }
+    }
+}
+
+priv fn Translator.relink(mut tr: Translator) {
+    let available: Vec<bintl.Locale> = tr.available_locales()
+    let chain: Vec<u64> = []
+    push_chain_for(tr.locale, available, mut chain)
+    for fb in tr.fallbacks {
+        push_chain_for(fb, available, mut chain)
+    }
+    push_chain_for(tr.default_locale, available, mut chain)
+    tr.chain = chain
+}

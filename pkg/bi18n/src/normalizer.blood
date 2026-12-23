@@ -1,0 +1,15 @@
+namespace bi18n
+
+/// Text normalization seam used by MF2 parsing, validation, variable lookup, and `:string`.
+/// The default `IdentityNormalizer` is zero-cost; providing `bi18n_nfc.UnicodeNfc` enables
+/// full Unicode NFC equivalence without duplicating any core code.
+pub service Normalizer default IdentityNormalizer {
+    fn normalize(text: str) -> str
+}
+
+/// Default no-op normalizer that leaves UTF-8 strings unchanged.
+pub layer IdentityNormalizer: Normalizer {
+    pub fn normalize(text: str) -> str {
+        text.clone()
+    }
+}

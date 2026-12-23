@@ -1,0 +1,194 @@
+namespace bi18n
+
+/// Internal tag for the 3 built-in date/time MF2 functions.
+@derive(Copy, Eq)
+pub enum DateTimeFunctionKind {
+    Date
+    Time
+    DateTime
+}
+
+/// A date or time resolved by `:date`, `:time`, or `:datetime`.
+@derive(Eq)
+pub struct DateTimeValue {
+    priv locale: bintl.Locale
+    priv value: bintl.DateTime
+    priv options: bintl.DateTimeOptions
+    priv text: str
+}
+
+/// The underlying wall time.
+pub fn DateTimeValue.value(dv: DateTimeValue) -> bintl.DateTime {
+    dv.value
+}
+
+/// The formatting options used.
+pub fn DateTimeValue.options(dv: DateTimeValue) -> bintl.DateTimeOptions {
+    dv.options
+}
+
+/// The pre-formatted text string.
+pub fn DateTimeValue.format_text(dv: DateTimeValue) -> str {
+    dv.text.clone()
+}
+
+/// The writing direction of this value's locale.
+pub fn DateTimeValue.direction(dv: DateTimeValue) -> bintl.Direction {
+    bintl.direction(dv.locale)
+}
+
+/// Evaluates `:date`, `:time`, or `:datetime`. ISO local parsing delegates directly to
+/// `bintl.DateTime.parse_iso_local` (single source of truth).
+pub fn eval_datetime_function(
+    kind: DateTimeFunctionKind,
+    mut ctx: FunctionContext,
+    operand: Option<Value>,
+    options: Options,
+) -> DateTimeValue needs { CustomFunctions, bintl.CalendarSystem } fails { FunctionError } {
+    let locale: bintl.Locale = ctx.locale()
+    let .Some(op) = operand else {
+        fail .BadOperand("a date function needs an operand")
+    }
+    let dt: bintl.DateTime = match op {
+        .DateTime(v) => v
+        .String(text) => parse_iso_dt(text)?
+        .Number(_) => fail .BadOperand("a number is not a date")
+        .Resolved(.DateTime(prev)) => prev.value
+        .Resolved(.Text(text)) => parse_iso_dt(text)?
+        .Resolved(_) => fail .BadOperand("the operand is not a date")
+    }
+
+    let formatting: bintl.DateTimeOptions = bintl.DateTimeOptions {
+        date_fields: .None
+        time_precision: .None
+        length: .Medium
+        hour_cycle: .None
+    }
+    match kind {
+        .Date => {
+            apply_date_options(mut ctx, mut formatting, options, "fields", ["style", "length"])
+        }
+        .Time => {
+            apply_time_options(mut ctx, mut formatting, options, "precision", "style")
+        }
+        .DateTime => {
+            let has_date: bool = options.get("dateStyle").is_some()
+                || options.get("dateFields").is_some()
+                || options.get("dateLength").is_some()
+            let has_time: bool = options.get("timeStyle").is_some()
+                || options.get("timePrecision").is_some()
+            if has_date || !has_time {
+                apply_date_options(mut ctx, mut formatting, options, "dateFields", ["dateStyle", "dateLength"])
+            }
+            if has_time || !has_date {
+                apply_time_options(mut ctx, mut formatting, options, "timePrecision", "timeStyle")
+            }
+        }
+    }
+
+    if options.text("hour12") is .Some(h12) {
+        match h12 {
+            "true" => formatting.hour_cycle = .Some(.H12)
+            "false" => formatting.hour_cycle = .Some(.H23)
+            _ => ctx.report(FunctionError.bad_option("hour12", "true or false"))
+        }
+    }
+    if options.text("hourCycle") is .Some(hc) {
+        match (try bintl.HourCycle.parse(hc)) {
+            .Ok(parsed) => formatting.hour_cycle = .Some(parsed)
+            .Err(_) => ctx.report(FunctionError.bad_option("hourCycle", "h11, h12, h23 or h24"))
+        }
+    }
+
+    let formatter: bintl.DateTimeFormatter = match (try bintl.DateTimeFormatter.new(locale, formatting)) {
+        .Ok(f) => f
+        .Err(err) => fail .Failed(err.to_str())
+    }
+    let text: str = match (try formatter.format(dt)) {
+        .Ok(s) => s
+        .Err(err) => fail .BadOperand(err.to_str())
+    }
+    DateTimeValue {
+        locale: locale
+        value: dt
+        options: formatting
+        text: text
+    }
+}
+
+priv fn parse_iso_dt(text: str) -> bintl.DateTime fails { FunctionError } {
+    match (try bintl.DateTime.parse_iso_local(text)) {
+        .Ok(dt) => dt
+        .Err(_) => fail .BadOperand("`$text` is not an ISO 8601 local date or date and time")
+    }
+}
+
+priv fn apply_date_options(
+    mut ctx: FunctionContext,
+    mut formatting: bintl.DateTimeOptions,
+    options: Options,
+    fields_opt: str,
+    style_opts: [str],
+) needs { CustomFunctions } {
+    let fields: bintl.DateFields = .YearMonthDay
+    for name in style_opts {
+        if options.text(name) is .Some(style) {
+            match style {
+                "full" => {
+                    fields = .YearMonthDayWeekday
+                    formatting.length = .Long
+                }
+                "long" => formatting.length = .Long
+                "medium" => formatting.length = .Medium
+                "short" => formatting.length = .Short
+                _ => ctx.report(FunctionError.bad_option(name, "full, long, medium or short"))
+            }
+            break
+        }
+    }
+    if options.text(fields_opt) is .Some(text) {
+        match text {
+            "day" => fields = .Day
+            "month-day" => fields = .MonthDay
+            "year-month-day" => fields = .YearMonthDay
+            "day-weekday" => fields = .DayWeekday
+            "month-day-weekday" => fields = .MonthDayWeekday
+            "year-month-day-weekday" => fields = .YearMonthDayWeekday
+            "weekday" => fields = .Weekday
+            "month" => fields = .Month
+            "year-month" => fields = .YearMonth
+            "year" => fields = .Year
+            _ => ctx.report(FunctionError.bad_option(fields_opt, "a field list such as year-month-day"))
+        }
+    }
+    formatting.date_fields = .Some(fields)
+}
+
+priv fn apply_time_options(
+    mut ctx: FunctionContext,
+    mut formatting: bintl.DateTimeOptions,
+    options: Options,
+    precision_opt: str,
+    style_opt: str,
+) needs { CustomFunctions } {
+    let precision: bintl.TimePrecision = .Minute
+    if options.text(style_opt) is .Some(style) {
+        match style {
+            "short" => precision = .Minute
+            "medium" | "long" | "full" => precision = .Second
+            _ => ctx.report(FunctionError.bad_option(style_opt, "full, long, medium or short"))
+        }
+        if formatting.date_fields.is_none() {
+            formatting.length = if style == "short" { .Short } else { .Medium }
+        }
+    }
+    if options.text(precision_opt) is .Some(text) {
+        match text {
+            "hour" => precision = .Hour
+            "minute" => precision = .Minute
+            "second" => precision = .Second
+            _ => ctx.report(FunctionError.bad_option(precision_opt, "hour, minute or second"))
+        }
+    }
+    formatting.time_precision = .Some(precision)
+}

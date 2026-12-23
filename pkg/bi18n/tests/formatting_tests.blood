@@ -1,0 +1,105 @@
+namespace bi18n
+
+priv fn en_fmt() -> MessageFormatter fails { bintl.IntlError } {
+    MessageFormatter.new(bintl.parse_locale("en")?)
+}
+
+priv fn fmt_msg(source: str, a: Args) -> Formatted<str> needs { Normalizer, CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, ParseError } {
+    en_fmt()?.format(Message.parse(source)?, a)
+}
+
+test "variables_and_literals" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let a: Args = Args.new().with_str("name", "Ana").with_f64("count", 1234.5)
+        let res: Formatted<str> = fmt_msg(r"Hi {$name}, {$count} and {|literal|} and {42}", a)?
+        assert res.errors.is_empty()
+        assert res.text == "Hi Ana, 1,234.5 and literal and 42"
+    }
+}
+
+test "declarations_compose" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let a: Args = Args.new().with_i64("price", 3i64)
+        let res: Formatted<str> = fmt_msg(
+            ".input {$$price :number minimumFractionDigits=2}\n.local $$double = {$$price :number maximumFractionDigits=2}\n.local $$copy = {$$double}\n{{{$$price} {$$double} {$$copy}}}",
+            a,
+        )?
+        assert res.errors.is_empty()
+        assert res.text == "3.00 3.00 3.00"
+    }
+}
+
+test "fallbacks_show_what_failed" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let res: Formatted<str> = fmt_msg(
+            r"Hello {$missing} {|lit| :nope} {:clock} {$name :number}",
+            Args.new().with_str("name", "x"),
+        )?
+        assert res.text == r"Hello {$missing} {|lit|} {:clock} {$name}"
+        assert res.errors.len() == 4u64
+        assert res.errors[0u64] == .UnresolvedVariable("missing")
+        assert res.errors[1u64] == .UnknownFunction("nope")
+        assert res.errors[3u64] is .BadOperand { function: "number", .. }
+        let local_fb: Formatted<str> = fmt_msg(r".local $x = {$missing :number} {{[{$x}]}}", Args.new())?
+        assert local_fb.text == r"[{$x}]"
+    }
+}
+
+test "markup_is_kept_in_parts_and_left_out_of_text" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let msg: Message = Message.parse(r"Read {#link href=$url}the guide{/link}.")?
+        let a: Args = Args.new().with_str("url", "https://example.com")
+        assert en_fmt()?.format(msg, a).text == "Read the guide."
+        let parts: Vec<Part> = en_fmt()?.format_to_parts(msg, a).text
+        assert parts[0u64] == .Text("Read ")
+        let expected_opts: Vec<(str, Value)> = [("href", .String("https://example.com"))]
+        assert parts[1u64] == .Markup {
+            kind: .Open
+            name: "link"
+            options: expected_opts
+        }
+        assert parts[3u64] is .Markup { kind: .Close, .. }
+    }
+}
+
+test "parts_name_the_function" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let msg: Message = Message.parse(r"{$n :integer} {$s}")?
+        let a: Args = Args.new().with_f64("n", 2.7).with_str("s", "x")
+        let parts: Vec<Part> = en_fmt()?.format_to_parts(msg, a).text
+        assert parts[0u64] == .Value { function: .Some("integer"), text: "3" }
+        assert parts[2u64] == .Value { function: .None, text: "x" }
+    }
+}
+
+test "bidi_isolation" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let msg: Message = Message.parse(r"{$name} has {$n :number} points")?
+        let a: Args = Args.new().with_str("name", "שלום").with_i64("n", 5i64)
+        let isolated: str = en_fmt()?.with_bidi_isolation(.Default).format(msg, a).text
+        assert isolated == "\u{2068}שלום\u{2069} has 5 points"
+        let ar: MessageFormatter = MessageFormatter.new(bintl.parse_locale("ar")?).with_bidi_isolation(.Default)
+        let ar_text: str = ar.format(Message.parse(r"{$n :number}")?, Args.new().with_i64("n", 5i64)).text
+        assert ar_text.starts_with("\u{2067}") && ar_text.ends_with("\u{2069}")
+        assert en_fmt()?.format(msg, a).text == "שלום has 5 points"
+    }
+}
+
+test "message_format_shortcut" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let msg: Message = Message.parse(r"Hi {$who}")?
+        assert msg.format(bintl.parse_locale("en")?, Args.new().with_str("who", "you")) == "Hi you"
+        assert msg.source() == r"Hi {$who}"
+    }
+}
+
+test "doctest_message_parse_format" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let msg: Message = Message.parse(
+            ".input {$$count :number}\n.match $$count\n0   {{Your cart is empty.}}\none {{One item in your cart.}}\n*   {{{$$count} items in your cart.}}",
+        )?
+        let en: bintl.Locale = bintl.parse_locale("en")?
+        assert msg.format(en, Args.new().with_i64("count", 1i64)) == "One item in your cart."
+        assert msg.format(en, Args.new().with_i64("count", 1200i64)) == "1,200 items in your cart."
+    }
+}
