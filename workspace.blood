@@ -1,0 +1,4 @@
+/// Bi18n — workspace for pure-Blood Unicode MessageFormat 2 translation libraries.
+Workspace {
+    members: ["pkg/bi18n", "pkg/bi18n_nfc", "pkg/bi18n_check"]
+}

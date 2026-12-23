@@ -1,0 +1,10 @@
+/// Core pure-Blood Unicode MessageFormat 2 library (port of dXn.I18n v0.1.2).
+Package {
+    name: "bi18n"
+    version: "0.1.2"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "bintl", source: .Path { path: "../../../BIntl/pkg/bintl" } }
+    ]
+}

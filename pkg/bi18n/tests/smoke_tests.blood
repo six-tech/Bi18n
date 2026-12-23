@@ -1,0 +1,5 @@
+namespace bi18n
+
+test "bi18n scaffold ready" {
+    assert scaffold_ready()
+}

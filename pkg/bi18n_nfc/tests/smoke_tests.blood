@@ -1,0 +1,13 @@
+namespace bi18n_nfc
+
+test "bi18n.nfc scaffold ready and Unicode 15.1.0 tables load" {
+    assert scaffold_ready()
+    assert canonical_combining_class(0x0323u32) == 220u8
+    assert canonical_combining_class(0x0307u32) == 230u8
+    assert canonical_combining_class(0x0041u32) == 0u8
+    assert canonical_decomposition(0x00c5u32) == .Some((0x0041u32, 0x030au32))
+    assert canonical_decomposition(0x212bu32) == .Some((0x00c5u32, 0u32))
+    assert canonical_composition(0x0041u32, 0x030au32) == .Some(0x00c5u32)
+    assert canonical_composition(0x00c5u32, 0x0301u32) == .Some(0x01fau32)
+    assert canonical_composition(0x0044u32, 0x0323u32) == .Some(0x1e0cu32)
+}

@@ -1,0 +1,6 @@
+namespace bi18n
+
+/// Temporary Wave 0 marker removed when Wave 3 implements bi18n.
+pub fn scaffold_ready() -> bool {
+    bintl.scaffold_ready()
+}

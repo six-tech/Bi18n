@@ -1,0 +1,5 @@
+namespace bi18n_check
+
+test "bi18n.check scaffold ready" {
+    assert scaffold_ready()
+}

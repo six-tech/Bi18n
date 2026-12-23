@@ -1,0 +1,10 @@
+/// Opt-in Unicode NFC normalization addon for bi18n (provides `layer UnicodeNfc: bi18n.Normalizer`).
+Package {
+    name: "bi18n.nfc"
+    version: "0.1.2"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "bi18n" }
+    ]
+}
