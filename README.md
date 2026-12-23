@@ -12,14 +12,16 @@ Pure-Blood Unicode MessageFormat 2 translation workspace, ported from `dXn.I18n 
 
 ## Cross-Repo Dependency
 
-During offline development, an untracked dev-only parent `../workspace.blood` groups `BIntl/pkg/*` and `Bi18n/pkg/*` so `pkg/bi18n/package.blood` resolves `bintl` via strictly relative `.Path { path: "../../../BIntl/pkg/bintl" }`. Run workspace commands from `..` (`Six/`) with `blood --db .blood/worker-<name> ...` (all member manifests omit `batches:` so default discovery works both under `../workspace.blood` and standalone). For standalone releases, switch `pkg/bi18n/package.blood` to a pinned `https://` `.Git` dependency:
+Standalone builds and releases resolve `bintl` via the pinned Git tag in `pkg/bi18n/package.blood`:
 
 ```blood
 Dep {
     name: "bintl"
-    source: .Git { url: "https://github.com/dXnSix/BIntl", tag: "v0.1.2", path: "pkg/bintl" }
+    source: .Git { url: "https://github.com/six-tech/BIntl.git", tag: "v0.1.2", path: "pkg/bintl" }
 }
 ```
+
+For offline co-development against a sibling `../BIntl` checkout, an untracked parent `../workspace.blood` can group `BIntl/pkg/*` and `Bi18n/pkg/*` with a local `.Path { path: "../../../BIntl/pkg/bintl" }` override (all member manifests omit `batches:` so default discovery works both standalone and under a parent workspace).
 
 ## Verification
 

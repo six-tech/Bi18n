@@ -95,8 +95,8 @@ pub fn Options.new() -> Options {
 }
 
 /// Appends a resolved option entry.
-pub fn Options.push(mut opts: Options, name: str, move value: Value, is_literal: bool) {
-    opts.entries.push(OptionEntry {
+pub fn Options.push(mut options: Options, name: str, move value: Value, is_literal: bool) {
+    options.entries.push(OptionEntry {
         name: name.clone()
         value: value
         is_literal: is_literal
@@ -104,8 +104,8 @@ pub fn Options.push(mut opts: Options, name: str, move value: Value, is_literal:
 }
 
 /// Returns the value of option `name`, if present.
-pub fn Options.get(opts: Options, name: str) -> Option<Value> {
-    for entry in opts.entries {
+pub fn Options.get(options: Options, name: str) -> Option<Value> {
+    for entry in options.entries {
         if entry.name == name {
             return .Some(entry.value.clone())
         }
@@ -114,8 +114,8 @@ pub fn Options.get(opts: Options, name: str) -> Option<Value> {
 }
 
 /// Whether option `name` came from a literal in the message rather than a variable.
-pub fn Options.is_literal(opts: Options, name: str) -> bool {
-    for entry in opts.entries {
+pub fn Options.is_literal(options: Options, name: str) -> bool {
+    for entry in options.entries {
         if entry.name == name {
             return entry.is_literal
         }
@@ -124,8 +124,8 @@ pub fn Options.is_literal(opts: Options, name: str) -> bool {
 }
 
 /// Returns option `name` as text without invoking `CustomFunctions` (safe inside `CustomFunctions` layers).
-pub fn Options.raw_text(opts: Options, name: str) -> Option<str> {
-    let .Some(val) = opts.get(name) else { return .None }
+pub fn Options.raw_text(options: Options, name: str) -> Option<str> {
+    let .Some(val) = options.get(name) else { return .None }
     match val {
         .String(text) => .Some(text)
         .Number(num) => .Some(num.to_str())
@@ -138,8 +138,8 @@ pub fn Options.raw_text(opts: Options, name: str) -> Option<str> {
 }
 
 /// Returns option `name` as text (plain text, number digits, or resolved value's formatted text).
-pub fn Options.text(opts: Options, name: str) -> Option<str> needs { CustomFunctions } {
-    let .Some(val) = opts.get(name) else { return .None }
+pub fn Options.text(options: Options, name: str) -> Option<str> needs { CustomFunctions } {
+    let .Some(val) = options.get(name) else { return .None }
     match val {
         .String(text) => .Some(text)
         .Number(num) => .Some(num.to_str())
@@ -152,9 +152,9 @@ pub fn Options.text(opts: Options, name: str) -> Option<str> needs { CustomFunct
 }
 
 /// Returns all `(name, value)` entries in source order.
-pub fn Options.entries(opts: Options) -> Vec<(str, Value)> {
+pub fn Options.entries(options: Options) -> Vec<(str, Value)> {
     let out: Vec<(str, Value)> = []
-    for entry in opts.entries {
+    for entry in options.entries {
         out.push((entry.name.clone(), entry.value.clone()))
     }
     out

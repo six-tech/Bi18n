@@ -5,6 +5,6 @@ Package {
     caps: []
     test_caps: [.Fs, .Env, .Stdio]
     deps: [
-        Dep { name: "bintl", source: .Path { path: "../../../BIntl/pkg/bintl" } }
+        Dep { name: "bintl", source: .Git { url: "https://github.com/six-tech/BIntl.git", tag: "v0.1.2", path: "pkg/bintl" } }
     ]
 }
