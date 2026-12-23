@@ -4,6 +4,8 @@
 
 Pure-Blood Unicode MessageFormat 2 translation workspace, ported from `dXn.I18n v0.1.2` (`db88a11b`) on top of `BIntl` with zero `unsafe`.
 
+Documentation: https://six-tech.github.io/Bi18n/
+
 ## Workspace Packages
 
 | Package | Path | Role |
