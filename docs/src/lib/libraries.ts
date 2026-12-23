@@ -31,7 +31,7 @@ export const libraries: Library[] = [
     repoName: 'BTaffy',
     summary: 'Pure-Blood CSS Flexbox, Grid, and Block layout engine',
     pkg: 'btaffy',
-    branch: 'master',
+    branch: 'main',
   }),
   make({
     id: 'bintl',
