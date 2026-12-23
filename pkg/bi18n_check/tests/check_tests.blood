@@ -1,0 +1,277 @@
+namespace bi18n_check
+
+priv fn tests_base_dir() -> str needs { std.sys.Fs } {
+    let local: bool = std.sys.Fs.exists("pkg/bi18n_check/tests") catch { std.sys.IoError { .. } => false }
+    if local {
+        "pkg/bi18n_check/tests"
+    } else {
+        "Bi18n/pkg/bi18n_check/tests"
+    }
+}
+
+priv fn fixture_dir(name: str) -> str needs { std.sys.Fs } {
+    "${tests_base_dir()}/fixtures/$name"
+}
+
+priv fn check_fixture(name: str, id: str, args: [str]) -> CheckResult needs { std.sys.Fs } {
+    check_t(.Some(fixture_dir(name)), id, args)
+}
+
+priv fn check_single_error(res: CheckResult) -> str {
+    assert res.errors.len() == 1u64
+    res.errors[0u64].clone()
+}
+
+priv fn contains_substring(items: [str], needle: str) -> bool {
+    for item in items {
+        if item.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn build_locales_bundle(tag: str, pairs: [(str, str)]) -> bi18n.Bundle needs { bi18n.Normalizer } fails { bintl.IntlError, bi18n.LoadError } {
+    let b: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale(tag)?)
+    for p in pairs {
+        b.add_json_with_prefix(p.0, p.1)?
+    }
+    b
+}
+
+priv fn build_locales_translator() -> bi18n.Translator needs { std.sys.Fs, bi18n.Normalizer } fails { std.sys.IoError, std.Malformed, bintl.IntlError, bi18n.LoadError } {
+    let base: str = "${tests_base_dir()}/locales"
+    let en_main: str = std.sys.Fs.read_text("$base/en.json")?
+    let en_tr: str = std.sys.Fs.read_text("$base/en/translation.json")?
+    let en_co: str = std.sys.Fs.read_text("$base/en/checkout.json")?
+    let hr_main: str = std.sys.Fs.read_text("$base/hr.json")?
+
+    let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
+    tr.add_bundle(build_locales_bundle("en", [
+        ("", en_main)
+        ("", en_tr)
+        ("checkout", en_co)
+    ])?)
+    tr.add_bundle(build_locales_bundle("hr", [
+        ("", hr_main)
+    ])?)
+    tr
+}
+
+test "a_call_that_checks_includes_all_five_locale_files" {
+    provide { std.sys.SystemFs } {
+        let res: CheckResult = check_fixture("app", "cart.items", ["count"])
+        assert res.errors.is_empty()
+        assert res.files.len() == 5u64
+        assert contains_substring(res.files.view_of(), "de.json")
+        assert contains_substring(res.files.view_of(), "en.json")
+        assert contains_substring(res.files.view_of(), "hr.json")
+        assert contains_substring(res.files.view_of(), "checkout.json")
+        assert contains_substring(res.files.view_of(), "translation.json")
+    }
+}
+
+test "every_way_of_naming_an_argument_counts" {
+    provide { std.sys.SystemFs } {
+        assert check_fixture("app", "hello", ["name"]).errors.is_empty()
+        assert check_fixture("app", "hello", ["name"]).errors.is_empty()
+        assert check_fixture("app", "greeting", ["name", "gender"]).errors.is_empty()
+        assert check_fixture("app", "welcome", []).errors.is_empty()
+        // NFC equivalence: decomposed `e\u{301}` matches composed `\u{e9}` if present, and args normalize via NFC
+        assert bi18n_nfc.normalize_nfc("cafe\u{301}") == "caf\u{e9}"
+    }
+}
+
+test "an_unknown_id_names_the_nearest_one" {
+    provide { std.sys.SystemFs } {
+        let e1: str = check_single_error(check_fixture("app", "cart.itme", ["count"]))
+        assert e1 == "no message `cart.itme` in the default locale `en` (`assets/locales`); did you mean `cart.items`?"
+        let e2: str = check_single_error(check_fixture("app", "nothing.like.it", []))
+        assert e2 == "no message `nothing.like.it` in the default locale `en` (`assets/locales`)"
+    }
+}
+
+test "namespaces_prefix_ids_except_the_default_one" {
+    provide { std.sys.SystemFs } {
+        assert check_fixture("app", "checkout.title", []).errors.is_empty()
+        assert check_fixture("app", "welcome", []).errors.is_empty()
+        let e1: str = check_single_error(check_fixture("app", "translation.welcome", []))
+        assert e1.starts_with("no message `translation.welcome`")
+        let e2: str = check_single_error(check_fixture("no-default", "hallo", []))
+        assert e2.contains("default locale")
+    }
+}
+
+test "a_missing_argument_is_an_error" {
+    provide { std.sys.SystemFs } {
+        assert check_single_error(check_fixture("app", "cart.total", [])) == "message `cart.total` needs the argument `$$amount`"
+        assert check_single_error(check_fixture("app", "greeting", ["name"])) == "message `greeting` needs the argument `$$gender`, which its `hr` translation reads"
+    }
+}
+
+test "an_argument_no_translation_reads_is_an_error" {
+    provide { std.sys.SystemFs } {
+        assert check_single_error(check_fixture("app", "hello", ["name", "nmae"])) == "message `hello` has no argument `$$nmae`; it takes `$$name`"
+        assert check_single_error(check_fixture("app", "greeting", ["name", "gender", "mood"])) == "message `greeting` has no argument `$$mood`; it takes `$$gender` and `$$name`"
+        assert check_single_error(check_fixture("app", "welcome", ["name"])) == "message `welcome` has no argument `$$name`; it takes no arguments"
+        assert check_single_error(check_fixture("app", "hello", ["name", "name"])) == "the argument `$$name` is given twice"
+    }
+}
+
+test "every_error_of_a_call_is_reported" {
+    provide { std.sys.SystemFs } {
+        let errs: Vec<str> = check_fixture("app", "greeting", ["nmae"]).errors
+        assert errs == [
+            "message `greeting` has no argument `$$nmae`; it takes `$$gender` and `$$name`"
+            "message `greeting` needs the argument `$$gender`, which its `hr` translation reads"
+            "message `greeting` needs the argument `$$name`"
+        ]
+    }
+}
+
+test "a_translation_that_does_not_parse_is_an_error" {
+    provide { std.sys.SystemFs } {
+        let msg: str = check_single_error(check_fixture("app", "status", []))
+        assert msg.starts_with("message `status` in `assets/locales/de.json` does not parse: ")
+    }
+}
+
+test "the_id_is_a_string_literal" {
+    let bad: Result<str, str> = check_id_literal(false, "id")
+    assert bad == .Err("a checked message id is a string literal; `bi18n.t` takes an id made at run time")
+    let good: Result<str, str> = check_id_literal(true, "hello")
+    assert good == .Ok("hello")
+}
+
+test "the_settings_default_to_locales_and_en" {
+    provide { std.sys.SystemFs } {
+        assert check_fixture("plain", "hello", ["name"]).errors.is_empty()
+        assert check_fixture("regional", "hello", []).errors.is_empty()
+    }
+}
+
+test "a_frameworks_defaults_come_before_the_crates_metadata" {
+    provide { std.sys.SystemFs } {
+        let r1: CheckResult = check_with_defaults(.Some(fixture_dir("framework")), "hello", [], [("messages", "assets/i18n")])
+        assert r1.errors.is_empty()
+
+        let r2: CheckResult = check_with_defaults(.Some(fixture_dir("app")), "hello", ["name"], [("messages", "nowhere"), ("default_namespace", "x")])
+        assert r2.errors.is_empty()
+
+        let e3: str = check_single_error(check_with_defaults(.Some(fixture_dir("framework")), "hello", [], []))
+        assert e3.starts_with("no messages directory `locales` beside Cargo.toml")
+
+        let e4: str = check_single_error(check_with_defaults(.Some(fixture_dir("framework")), "hello", [], [("folder", "x")]))
+        assert e4 == "`folder` is no setting; the settings are `messages`, `default_locale` and `default_namespace`"
+
+        let errs5: Vec<str> = check_with_defaults(.Some(fixture_dir("app")), "hello", ["nmae"], []).errors
+        assert errs5 == [
+            "message `hello` has no argument `$$nmae`; it takes `$$name`"
+            "message `hello` needs the argument `$$name`"
+        ]
+    }
+}
+
+test "broken_settings_and_files_are_errors" {
+    provide { std.sys.SystemFs } {
+        assert check_single_error(check_fixture("missing-dir", "hello", [])).starts_with("no messages directory `locales` beside Cargo.toml")
+        assert check_single_error(check_fixture("broken-json", "hello", [])).starts_with("`locales/en.json` is not a JSON object of messages: ")
+        assert check_single_error(check_fixture("no-default", "hello", [])) == "`locales` has no messages for the default locale `en`; set `default-locale` in `[package.metadata.dxn_i18n]`"
+        assert check_single_error(check_fixture("bad-metadata", "hello", [])) == "`package.metadata.dxn_i18n.messages` in Cargo.toml is not a string"
+        assert check_single_error(check_fixture("unknown-metadata", "hello", [])) == "`package.metadata.dxn_i18n.directory` in Cargo.toml is no setting; the settings are `messages`, `default-locale` and `default-namespace`"
+        assert check_single_error(check_t(.None, "hello", [])).starts_with("CARGO_MANIFEST_DIR is not set")
+    }
+}
+
+test "a_changed_file_is_read_again" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bi18n_check_")?
+        let dir: str = tmp.path()
+        let locales_dir: str = join_posix(dir, "locales")
+        let outcome: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all(locales_dir)?
+            std.sys.write_text(join_posix(dir, "Cargo.toml"), "[package]\nname = \"changing\"\nversion = \"0.0.0\"\n")?
+            let en_path: str = join_posix(locales_dir, "en.json")
+            std.sys.write_text(en_path, "{ \"a\": \"A\" }")?
+
+            assert check_t(.Some(dir.clone()), "a", []).errors.is_empty()
+            std.sys.write_text(en_path, "{ \"b\": \"Bee\" }")?
+            assert check_single_error(check_t(.Some(dir.clone()), "a", [])).starts_with("no message `a`")
+            assert check_t(.Some(dir.clone()), "b", []).errors.is_empty()
+        }
+        tmp.close()?
+        outcome?
+    }
+}
+
+test "near_ids_are_typos" {
+    assert distance("kitten", "sitting") == 3u64
+    assert distance("", "abc") == 3u64
+    assert distance("čaša", "casa") == 2u64
+    let ids: Vec<str> = ["cart.items", "cart.total"]
+    assert closest("cart.itme", ids.view_of()) == .Some("cart.items")
+    assert closest("cart.totl", ids.view_of()) == .Some("cart.total")
+    assert closest("profile", ids.view_of()) == .None
+}
+
+test "checked_calls_format_as_bi18n_t_does" {
+    provide { std.sys.SystemFs, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        let settings: Settings = Settings {
+            messages: "locales"
+            default_locale: "en"
+            default_namespace: .Some("translation")
+        }
+        let cat: Catalog = load_catalog(tests_base_dir(), settings)?
+        assert check_call(cat, settings, "hello", ["name"]).is_empty()
+        assert check_call(cat, settings, "cart.items", ["count"]).is_empty()
+        assert check_call(cat, settings, "welcome", []).is_empty()
+        assert check_call(cat, settings, "checkout.total", ["amount"]).is_empty()
+        assert check_call(cat, settings, "profile", ["user-id", "type"]).is_empty()
+        assert check_call(cat, settings, "greeting", ["name", "gender"]).is_empty()
+
+        let tr: bi18n.Translator = build_locales_translator()?
+        assert bi18n.t(tr, "hello", [bi18n.arg_str("name", "Ana")]) == "Hello, Ana!"
+        assert bi18n.t(tr, "cart.items", [bi18n.arg_i64("count", 1i64)]) == "One item"
+        assert bi18n.t0(tr, "welcome") == "Welcome!"
+        assert bi18n.t(tr, "checkout.total", [bi18n.arg_f64("amount", 12.5)]) == "Total: €12.50"
+        assert bi18n.t(tr, "profile", [bi18n.arg_i64("user-id", 7i64), bi18n.arg_str("type", "an admin")]) == "User 7 is an admin."
+        assert bi18n.t(tr, "greeting", [bi18n.arg_str("name", "Ana"), bi18n.arg_str("gender", "female")]) == "Hi, Ana."
+        tr.set_locale(bintl.parse_locale("hr")?)
+        assert bi18n.t(tr, "greeting", [bi18n.arg_str("name", "Ana"), bi18n.arg_str("gender", "female")]) == "Bok, Ana, dobro došla."
+        assert bi18n.t(tr, "cart.items", [bi18n.arg_i64("count", 3i64)]) == "3 artikla"
+    }
+}
+
+test "a_frameworks_macro_checks_through_check_with_defaults" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        let base: str = "${tests_base_dir()}/locales"
+        let en_main: str = std.sys.Fs.read_text("$base/en.json")?
+        let hr_main: str = std.sys.Fs.read_text("$base/hr.json")?
+        let en_co: str = std.sys.Fs.read_text("$base/en/checkout.json")?
+        let en_tr: str = std.sys.Fs.read_text("$base/en/translation.json")?
+
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bi18n_fw_")?
+        let dir: str = tmp.path()
+        let locales_dir: str = join_posix(dir, "locales")
+        let en_dir: str = join_posix(locales_dir, "en")
+        let outcome: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all(en_dir)?
+            std.sys.write_text(join_posix(dir, "bi18n.toml"), "[bi18n]\nmessages = \"locales\"\ndefault-namespace = \"translation\"\n")?
+            std.sys.write_text(join_posix(locales_dir, "en.json"), en_main)?
+            std.sys.write_text(join_posix(locales_dir, "hr.json"), hr_main)?
+            std.sys.write_text(join_posix(en_dir, "checkout.json"), en_co)?
+            std.sys.write_text(join_posix(en_dir, "translation.json"), en_tr)?
+
+            assert check_with_defaults(.Some(dir.clone()), "hello", ["name"], [("messages", "assets/locales")]).errors.is_empty()
+            assert check_with_defaults(.Some(dir.clone()), "cart.items", ["count"], [("messages", "assets/locales")]).errors.is_empty()
+            assert check_with_defaults(.Some(dir.clone()), "checkout.title", [], [("messages", "assets/locales")]).errors.is_empty()
+        }
+        tmp.close()?
+        outcome?
+
+        let tr: bi18n.Translator = build_locales_translator()?
+        assert bi18n.t(tr, "hello", [bi18n.arg_str("name", "Iva")]) == "Hello, Iva!"
+        assert bi18n.t(tr, "cart.items", [bi18n.arg_i64("count", 1200i64)]) == "1,200 items"
+        assert bi18n.t0(tr, "checkout.title") == "Checkout"
+    }
+}

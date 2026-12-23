@@ -1,0 +1,145 @@
+namespace bi18n_check
+
+priv fn cg_tests_base_dir() -> str needs { std.sys.Fs } {
+    let local: bool = std.sys.Fs.exists("pkg/bi18n_check/tests") catch { std.sys.IoError { .. } => false }
+    if local {
+        "pkg/bi18n_check/tests"
+    } else {
+        "Bi18n/pkg/bi18n_check/tests"
+    }
+}
+
+test "codegen_emits_typed_deterministic_blood_wrappers" {
+    provide { std.sys.SystemFs } {
+        let settings: Settings = Settings {
+            messages: "locales"
+            default_locale: "en"
+            default_namespace: .Some("translation")
+        }
+        let cat: Catalog = load_catalog(cg_tests_base_dir(), settings)?
+        let opts: CodegenOptions = CodegenOptions.default()
+        let src1: str = generate_blood(cat, settings, opts)?
+        let src2: str = generate_blood(cat, settings, opts)?
+        assert src1 == src2
+
+        assert src1.contains("namespace messages")
+        assert src1.contains("pub fn t_cart_items(tr: bi18n.Translator, count: bintl.Number) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
+        assert src1.contains("pub fn t_checkout_title(tr: bi18n.Translator) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
+        assert src1.contains("pub fn t_checkout_total(tr: bi18n.Translator, amount: bintl.Number) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
+        assert src1.contains("pub fn t_greeting(tr: bi18n.Translator, gender: str, name: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
+        assert src1.contains("pub fn t_hello(tr: bi18n.Translator, name: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
+        assert src1.contains("pub fn t_profile(tr: bi18n.Translator, type_: bi18n.Value, user_id: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
+        assert src1.contains("pub fn t_welcome(tr: bi18n.Translator) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
+
+        assert src1.contains("bi18n.arg_num(\"count\", count.clone())")
+        assert src1.contains("bi18n.arg_num(\"amount\", amount.clone())")
+        assert src1.contains("bi18n.arg_str(\"gender\", gender)")
+        assert src1.contains("(\"user-id\", user_id.clone())")
+        assert src1.contains("(\"type\", type_.clone())")
+        assert src1.contains("bi18n.t0(tr, \"welcome\")")
+        assert src1.contains("bi18n.t0(tr, \"checkout.title\")")
+
+        // Deterministic sorted order
+        let p_cart: u64 = src1.find("pub fn t_cart_items")?
+        let p_co_title: u64 = src1.find("pub fn t_checkout_title")?
+        let p_co_total: u64 = src1.find("pub fn t_checkout_total")?
+        let p_greeting: u64 = src1.find("pub fn t_greeting")?
+        let p_hello: u64 = src1.find("pub fn t_hello")?
+        let p_profile: u64 = src1.find("pub fn t_profile")?
+        let p_welcome: u64 = src1.find("pub fn t_welcome")?
+        assert p_cart < p_co_title
+        assert p_co_title < p_co_total
+        assert p_co_total < p_greeting
+        assert p_greeting < p_hello
+        assert p_hello < p_profile
+        assert p_profile < p_welcome
+
+        // No unsafe or forbidden helpers
+        assert !src1.contains("unsafe")
+        assert !src1.contains(".clear()")
+    }
+}
+
+test "codegen_sanitizes_identifiers_and_keywords" {
+    assert sanitize_ident("user-id") == "user_id"
+    assert sanitize_ident("cart.items") == "cart_items"
+    assert sanitize_ident("a/b.c-d") == "a_b_c_d"
+    assert sanitize_ident("region") == "region_"
+    assert sanitize_ident("recur") == "recur_"
+    assert sanitize_ident("type") == "type_"
+    assert sanitize_ident("match") == "match_"
+    assert sanitize_ident("in") == "in_"
+    assert sanitize_ident("tr") == "tr_"
+    assert sanitize_ident("123item") == "_123item"
+    assert sanitize_ident("") == "arg"
+}
+
+test "codegen_infers_datetime_number_string_and_conflict_fallback" {
+    provide { bi18n_nfc.UnicodeNfc } {
+        let m_dt: bi18n.Message = bi18n.Message.parse("At {$$when :datetime}")?
+        assert infer_param_types(m_dt) == [ParamInfo { name: "when", param_type: .DateTime }]
+
+        let m_num: bi18n.Message = bi18n.Message.parse("Pct {$$p :percent} Int {$$n :integer} Cur {$$c :currency}")?
+        assert infer_param_types(m_num) == [
+            ParamInfo { name: "c", param_type: .Number }
+            ParamInfo { name: "n", param_type: .Number }
+            ParamInfo { name: "p", param_type: .Number }
+        ]
+
+        let m_str: bi18n.Message = bi18n.Message.parse("Tag {$$tag :string}")?
+        assert infer_param_types(m_str) == [ParamInfo { name: "tag", param_type: .Str }]
+
+        let m_conflict: bi18n.Message = bi18n.Message.parse("{$$x :string} {$$x :number}")?
+        assert infer_param_types(m_conflict) == [ParamInfo { name: "x", param_type: .Any }]
+    }
+}
+
+test "codegen_escapes_dollar_and_handles_collisions" {
+    let entries: Map<str, Entry> = Map.new<str, Entry>()
+    entries.insert("a-b", Entry {
+        file: "en.json"
+        arguments: .Ok(["x-1", "x_1"])
+        param_types: [
+            ParamInfo { name: "x-1", param_type: .Str }
+            ParamInfo { name: "x_1", param_type: .Str }
+        ]
+    })
+    entries.insert("a_b", Entry {
+        file: "en.json"
+        arguments: .Ok([])
+        param_types: []
+    })
+    entries.insert("price$$usd", Entry {
+        file: "en.json"
+        arguments: .Ok([])
+        param_types: []
+    })
+    let locales: Map<str, Map<str, Entry>> = Map.new<str, Map<str, Entry>>()
+    locales.insert("en", entries)
+    let cat: Catalog = Catalog { files: [], locales: locales }
+    let src: str = generate_blood(cat, Settings.default(), CodegenOptions.default())?
+    assert src.contains("pub fn t_a_b(tr: bi18n.Translator, x_1: str, x_1_2: str)")
+    assert src.contains("pub fn t_a_b_2(tr: bi18n.Translator)")
+    assert src.contains("bi18n.t0(tr, \"price$$$$usd\")")
+}
+
+test "codegen_cross_locale_conflict_falls_back_to_value" {
+    let en_map: Map<str, Entry> = Map.new<str, Entry>()
+    en_map.insert("item", Entry {
+        file: "en.json"
+        arguments: .Ok(["x"])
+        param_types: [ParamInfo { name: "x", param_type: .Number }]
+    })
+    let hr_map: Map<str, Entry> = Map.new<str, Entry>()
+    hr_map.insert("item", Entry {
+        file: "hr.json"
+        arguments: .Ok(["x"])
+        param_types: [ParamInfo { name: "x", param_type: .Str }]
+    })
+    let locales: Map<str, Map<str, Entry>> = Map.new<str, Map<str, Entry>>()
+    locales.insert("en", en_map)
+    locales.insert("hr", hr_map)
+    let cat: Catalog = Catalog { files: [], locales: locales }
+    let src: str = generate_blood(cat, Settings.default(), CodegenOptions.default())?
+    assert src.contains("pub fn t_item(tr: bi18n.Translator, x: bi18n.Value)")
+}

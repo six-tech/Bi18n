@@ -1,0 +1,557 @@
+namespace bi18n_check
+
+/// Error reported while loading metadata, discovering/parsing locale catalogs, or generating code.
+@derive(Eq)
+pub struct CheckError {
+    pub message: str
+}
+
+/// Creates a `CheckError` carrying `message`.
+pub fn CheckError.new(message: str) -> CheckError {
+    CheckError { message: message.clone() }
+}
+
+/// Returns the error's message text.
+pub fn CheckError.to_str(err: CheckError) -> str {
+    err.message.clone()
+}
+
+impl std.Show for CheckError {
+    pub fn show(err: CheckError, mut out: str) {
+        out.push(err.message)
+    }
+}
+
+/// Project configuration for catalog discovery and validation.
+@derive(Eq)
+pub struct Settings {
+    /// Messages directory relative to the manifest directory.
+    pub messages: str
+    /// Locale tag that must contain every valid message id.
+    pub default_locale: str
+    /// Optional namespace whose ids are not prefixed with `<namespace>.`.
+    pub default_namespace: Option<str>
+}
+
+/// Returns default settings: `messages = "locales"`, `default_locale = "en"`, no default namespace.
+pub fn Settings.default() -> Settings {
+    Settings {
+        messages: "locales"
+        default_locale: "en"
+        default_namespace: .None
+    }
+}
+
+/// Inferred Blood parameter type for a message argument during code generation.
+@derive(Copy, Eq)
+pub enum ParamType {
+    /// Unannotated or conflicting annotations; accepts `bi18n.Value`.
+    Any
+    /// Annotated with `:string`; accepts `str`.
+    Str
+    /// Annotated with `:number`, `:integer`, `:offset`, `:percent`, or `:currency`.
+    Number
+    /// Annotated with `:date`, `:time`, or `:datetime`.
+    DateTime
+}
+
+/// Returns the Blood type spelling corresponding to `pt`.
+pub fn ParamType.to_blood_type(pt: ParamType) -> str {
+    match pt {
+        .Any => "bi18n.Value"
+        .Str => "str"
+        .Number => "bintl.Number"
+        .DateTime => "bintl.DateTime"
+    }
+}
+
+/// Merges parameter types inferred across multiple translations or occurrences.
+pub fn ParamType.merge(a: ParamType, b: ParamType) -> ParamType {
+    if a == b {
+        return a
+    }
+    match (a, b) {
+        (.Any, other) => other
+        (other, .Any) => other
+        _ => .Any
+    }
+}
+
+/// Argument name (normalized to NFC) paired with its inferred Blood parameter type.
+@derive(Eq)
+pub struct ParamInfo {
+    pub name: str
+    pub param_type: ParamType
+}
+
+/// Parsed catalog entry for a single message inside a locale JSON resource.
+@derive(Eq)
+pub struct Entry {
+    /// Display path of the source resource (e.g. `assets/locales/de.json`).
+    pub file: str
+    /// Sorted NFC argument names read by the message, or an error description.
+    pub arguments: Result<Vec<str>, str>
+    /// Sorted inferred parameter types for codegen.
+    pub param_types: Vec<ParamInfo>
+}
+
+/// Loaded message catalog across all discovered locales.
+@derive(Eq)
+pub struct Catalog {
+    /// Resource paths loaded in deterministic sorted order.
+    pub files: Vec<str>
+    /// Locale tag (as named by file/dir) -> message id -> entry.
+    pub locales: Map<str, Map<str, Entry>>
+}
+
+/// Returns whether two locale tags identify the same locale (`en-US`, `en_us`).
+pub fn same_locale(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0u64..a.len() {
+        let ba: u8 = normalize_locale_byte(a.byte(i))
+        let bb: u8 = normalize_locale_byte(b.byte(i))
+        if ba != bb {
+            return false
+        }
+    }
+    true
+}
+
+priv fn normalize_locale_byte(b: u8) -> u8 {
+    if b == '_' {
+        return '-'
+    }
+    if b >= 'A' && b <= 'Z' {
+        return b + 32u8
+    }
+    b
+}
+
+/// Returns sorted locale tags present in `cat`.
+pub fn Catalog.sorted_locales(cat: Catalog) -> Vec<str> {
+    let tags: Vec<str> = []
+    for k in cat.locales.keys_view() {
+        tags.push(k.clone())
+    }
+    tags.sort()
+    tags
+}
+
+/// Finds the default locale's tag and message map matching `default_locale` (case/`_`-insensitive).
+pub fn Catalog.default_locale_messages(cat: Catalog, default_locale: str) -> Option<(str, Map<str, Entry>)> {
+    let tags: Vec<str> = cat.sorted_locales()
+    for tag in tags {
+        if same_locale(tag, default_locale) {
+            if cat.locales.lookup(tag) is .Some(entries) {
+                return .Some((tag.clone(), entries))
+            }
+        }
+    }
+    .None
+}
+
+/// Joins two path segments using `/` so display and virtual-FS paths stay portable.
+pub fn join_posix(base: str, child: str) -> str {
+    if base.is_empty() {
+        return child.clone()
+    }
+    if base.ends_with("/") {
+        return "$base$child"
+    }
+    "$base/$child"
+}
+
+priv fn strip_json_ext(name: str) -> Option<str> {
+    if !name.ends_with(".json") || name.len() <= 5u64 {
+        return .None
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(name.len() - 5u64)
+    let raw: Vec<u8> = std.bytes.of_str(name)
+    let limit: u64 = raw.len() - 5u64
+    for i in 0u64..limit {
+        out.push_byte(raw[i])
+    }
+    .Some(out.into_str_lossy())
+}
+
+priv fn apply_metadata_table(
+    entries: [toml.Entry],
+    table_label: str,
+    key_prefix: str,
+    file_label: str,
+    mut settings: Settings,
+) -> Settings fails { CheckError } {
+    for entry in entries {
+        let val_str: str = match entry.value {
+            .Str { v } => v.clone()
+            _ => fail CheckError.new("`$key_prefix.${entry.key}` in $file_label is not a string")
+        }
+        match entry.key {
+            "messages" => settings.messages = val_str
+            "default-locale" => settings.default_locale = val_str
+            "default-namespace" => settings.default_namespace = .Some(val_str)
+            other => fail CheckError.new("`$key_prefix.$other` in $file_label is no setting; the settings are `messages`, `default-locale` and `default-namespace`")
+        }
+    }
+    let _unused: str = table_label
+    settings.clone()
+}
+
+priv fn read_settings_from_toml(text: str, file_label: str, defaults: Settings) -> Settings fails { CheckError } {
+    let out: Settings = defaults.clone()
+    let doc: toml.Value = match (try toml.parse(text)) {
+        .Ok(v) => v
+        .Err(err) => fail CheckError.new("cannot read `$file_label`: $err")
+    }
+    if doc.get("package") is .Some(pkg) {
+        if pkg.get("metadata") is .Some(meta) {
+            if meta.get("dxn_i18n") is .Some(cfg) {
+                return match cfg {
+                    .Table { entries } => apply_metadata_table(
+                        entries.view_of(),
+                        "[package.metadata.dxn_i18n]",
+                        "package.metadata.dxn_i18n",
+                        file_label,
+                        mut out,
+                    )?
+                    _ => fail CheckError.new("`[package.metadata.dxn_i18n]` in $file_label is not a table")
+                }
+            }
+        }
+    }
+    if doc.get("bi18n") is .Some(bcfg) {
+        return match bcfg {
+            .Table { entries } => apply_metadata_table(
+                entries.view_of(),
+                "[bi18n]",
+                "bi18n",
+                file_label,
+                mut out,
+            )?
+            _ => fail CheckError.new("`[bi18n]` in $file_label is not a table")
+        }
+    }
+    out
+}
+
+priv fn read_utf8_file(path: str, label: str) -> str needs { std.sys.Fs } fails { CheckError } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail CheckError.new("cannot read `$label`: I/O error")
+        std.Malformed { .. } => fail CheckError.new("cannot read `$label`: invalid UTF-8")
+    }
+}
+
+/// Loads `[package.metadata.dxn_i18n]` (or `[bi18n]`) from `Cargo.toml` (or `bi18n.toml`)
+/// inside `manifest_dir`, overriding `defaults`.
+pub fn load_settings(manifest_dir: str, defaults: Settings) -> Settings needs { std.sys.Fs } fails { CheckError } {
+    let cargo_path: str = join_posix(manifest_dir, "Cargo.toml")
+    let has_cargo: bool = std.sys.Fs.exists(cargo_path) catch { std.sys.IoError { .. } => false }
+    if has_cargo {
+        let text: str = read_utf8_file(cargo_path, cargo_path)?
+        return read_settings_from_toml(text, "Cargo.toml", defaults)?
+    }
+    let bi18n_path: str = join_posix(manifest_dir, "bi18n.toml")
+    let has_bi18n: bool = std.sys.Fs.exists(bi18n_path) catch { std.sys.IoError { .. } => false }
+    if has_bi18n {
+        let text: str = read_utf8_file(bi18n_path, bi18n_path)?
+        return read_settings_from_toml(text, "bi18n.toml", defaults)?
+    }
+    fail CheckError.new("cannot read `$cargo_path`: file not found")
+}
+
+priv struct Resource {
+    path: str
+    shown: str
+    locale: str
+    ns: Option<str>
+}
+
+priv fn sort_dir_entries(mut entries: Vec<std.sys.DirEntry>) {
+    entries.sort_by { a, b =>
+        if a.name < b.name {
+            .Less
+        } else if a.name > b.name {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+}
+
+priv fn discover_resources(dir: str, shown: str) -> Vec<Resource> needs { std.sys.Fs } fails { CheckError } {
+    let top: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list(dir)) {
+        .Ok(list) => list
+        .Err(err) => fail CheckError.new("no messages directory `$shown` beside Cargo.toml ($err); set `messages` in `[package.metadata.dxn_i18n]`")
+    }
+    sort_dir_entries(mut top)
+    let out: Vec<Resource> = []
+    for entry in top {
+        let child_path: str = join_posix(dir, entry.name)
+        if entry.kind == .Dir {
+            let locale: str = entry.name.clone()
+            let sub: Vec<std.sys.DirEntry> = match (try std.sys.Fs.list(child_path)) {
+                .Ok(list) => list
+                .Err(err) => fail CheckError.new("cannot read `$shown/$locale`: $err")
+            }
+            sort_dir_entries(mut sub)
+            for file in sub {
+                if file.kind == .File {
+                    if strip_json_ext(file.name) is .Some(ns) {
+                        out.push(Resource {
+                            path: join_posix(child_path, file.name)
+                            shown: "$shown/$locale/$ns.json"
+                            locale: locale.clone()
+                            ns: .Some(ns)
+                        })
+                    }
+                }
+            }
+        } else if entry.kind == .File {
+            if strip_json_ext(entry.name) is .Some(locale) {
+                out.push(Resource {
+                    path: child_path
+                    shown: "$shown/$locale.json"
+                    locale: locale
+                    ns: .None
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn param_type_for_function(name: str) -> ParamType {
+    match name {
+        "string" => .Str
+        "number" => .Number
+        "integer" => .Number
+        "offset" => .Number
+        "percent" => .Number
+        "currency" => .Number
+        "date" => .DateTime
+        "time" => .DateTime
+        "datetime" => .DateTime
+        _ => .Any
+    }
+}
+
+priv fn record_param(mut types: Map<str, ParamType>, name: str, pt: ParamType) {
+    let norm: str = bi18n_nfc.normalize_nfc(name)
+    let merged: ParamType = match types.lookup(norm) {
+        .Some(prev) => ParamType.merge(prev, pt)
+        .None => pt
+    }
+    types.insert(norm, merged)
+}
+
+priv fn record_expr_types(
+    expr: bi18n.Expression,
+    locals: Set<str>,
+    aliases: Map<str, str>,
+    mut types: Map<str, ParamType>,
+) {
+    let fn_type: ParamType = match expr.function {
+        .Some(func) => param_type_for_function(func.name)
+        .None => .Any
+    }
+    if expr.operand is .Some(.Variable(raw_name)) {
+        let norm: str = bi18n_nfc.normalize_nfc(raw_name)
+        if !locals.contains(norm) {
+            record_param(mut types, norm, fn_type)
+        } else if aliases.lookup(norm) is .Some(target) {
+            record_param(mut types, target, fn_type)
+        }
+    }
+    if expr.function is .Some(func) {
+        for opt in func.options {
+            if opt.value is .Variable(raw_name) {
+                let norm: str = bi18n_nfc.normalize_nfc(raw_name)
+                if !locals.contains(norm) {
+                    record_param(mut types, norm, .Any)
+                }
+            }
+        }
+    }
+}
+
+priv fn record_pattern_types(
+    pattern: [bi18n.PatternPart],
+    locals: Set<str>,
+    aliases: Map<str, str>,
+    mut types: Map<str, ParamType>,
+) {
+    for part in pattern {
+        match part {
+            .Text(_) => ()
+            .Expression(expr) => record_expr_types(expr, locals, aliases, mut types)
+            .Markup(markup) => {
+                for opt in markup.options {
+                    if opt.value is .Variable(raw_name) {
+                        let norm: str = bi18n_nfc.normalize_nfc(raw_name)
+                        if !locals.contains(norm) {
+                            record_param(mut types, norm, .Any)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Infers sorted Blood parameter types from an MF2 message's declarations and body.
+pub fn infer_param_types(msg: bi18n.Message) -> Vec<ParamInfo> {
+    let syntax: bi18n.MessageSyntax = msg.syntax()
+    let locals: Set<str> = Set.new<str>()
+    let aliases: Map<str, str> = Map.new<str, str>()
+    let types: Map<str, ParamType> = Map.new<str, ParamType>()
+
+    for decl in syntax.declarations {
+        let expr: bi18n.Expression = decl.expression()
+        record_expr_types(expr, locals, aliases, mut types)
+        match decl {
+            .Input { name, .. } => {
+                let norm: str = bi18n_nfc.normalize_nfc(name)
+                let fn_type: ParamType = match expr.function {
+                    .Some(func) => param_type_for_function(func.name)
+                    .None => .Any
+                }
+                record_param(mut types, norm, fn_type)
+            }
+            .Local { name, .. } => {
+                let local_name: str = bi18n_nfc.normalize_nfc(name)
+                if expr.operand is .Some(.Variable(src_raw)) {
+                    let src_norm: str = bi18n_nfc.normalize_nfc(src_raw)
+                    if !locals.contains(src_norm) {
+                        aliases.insert(local_name.clone(), src_norm)
+                    } else if aliases.lookup(src_norm) is .Some(root_arg) {
+                        aliases.insert(local_name.clone(), root_arg)
+                    }
+                }
+                locals.insert(local_name)
+            }
+        }
+    }
+
+    match syntax.body {
+        .Pattern(pattern) => record_pattern_types(pattern.view_of(), locals, aliases, mut types)
+        .Matcher(matcher) => {
+            for sel in matcher.selectors {
+                let norm: str = bi18n_nfc.normalize_nfc(sel)
+                if !locals.contains(norm) {
+                    record_param(mut types, norm, .Any)
+                }
+            }
+            for variant in matcher.variants {
+                record_pattern_types(variant.pattern.view_of(), locals, aliases, mut types)
+            }
+        }
+    }
+
+    let names: Vec<str> = []
+    for k in types.keys_view() {
+        names.push(k.clone())
+    }
+    names.sort()
+    let out: Vec<ParamInfo> = []
+    for name in names {
+        let pt: ParamType = types.lookup(name) ?? .Any
+        out.push(ParamInfo { name: name.clone(), param_type: pt })
+    }
+    out
+}
+
+priv fn walk_json_entries(
+    id: str,
+    mut cur: std.json.Cursor,
+    file_shown: str,
+    mut messages: Map<str, Entry>,
+) fails { std.json.Bad } {
+    let kind: std.json.Kind = cur.kind()?
+    match kind {
+        .Object => {
+            loop {
+                let .Some(field) = cur.next_field()? else { break }
+                let key: str = field.key_str()?
+                let child_id: str = if id.is_empty() { key } else { "$id.$key" }
+                let child_cur: std.json.Cursor = field.value
+                walk_json_entries(child_id, mut child_cur, file_shown, mut messages)?
+            }
+        }
+        .Str => {
+            let source: str = cur.as_str()?
+            let entry: Entry = provide { bi18n_nfc.UnicodeNfc } {
+                match (try bi18n.Message.parse(source)) {
+                    .Ok(msg) => Entry {
+                        file: file_shown.clone()
+                        arguments: .Ok(msg.arguments())
+                        param_types: infer_param_types(msg)
+                    }
+                    .Err(pe) => Entry {
+                        file: file_shown.clone()
+                        arguments: .Err("does not parse: ${pe.to_str()}")
+                        param_types: []
+                    }
+                }
+            }
+            messages.insert(id.clone(), entry)
+        }
+        _ => {
+            cur.skip_value()?
+            messages.insert(
+                id.clone(),
+                Entry {
+                    file: file_shown.clone()
+                    arguments: .Err("is not text")
+                    param_types: []
+                },
+            )
+        }
+    }
+}
+
+/// Loads all locale JSON resources described by `settings` inside `manifest_dir`.
+pub fn load_catalog(manifest_dir: str, settings: Settings) -> Catalog needs { std.sys.Fs } fails { CheckError } {
+    let dir: str = join_posix(manifest_dir, settings.messages)
+    let resources: Vec<Resource> = discover_resources(dir, settings.messages)?
+    let files: Vec<str> = []
+    let locales: Map<str, Map<str, Entry>> = Map.new<str, Map<str, Entry>>()
+
+    for res in resources {
+        let text: str = read_utf8_file(res.path, res.shown)?
+        let bytes: Vec<u8> = std.bytes.of_str(text)
+        let raw: [u8] = bytes.view_of()
+
+        let validator: std.json.Cursor = std.json.Cursor.new(raw)
+        let root_kind: std.json.Kind = match (try validator.kind()) {
+            .Ok(k) => k
+            .Err(bad) => fail CheckError.new("`${res.shown}` is not a JSON object of messages: ${bad.format()}")
+        }
+        if root_kind != .Object {
+            fail CheckError.new("`${res.shown}` is not a JSON object of messages")
+        }
+        match (try validator.skip_value()) {
+            .Ok(_) => ()
+            .Err(bad) => fail CheckError.new("`${res.shown}` is not a JSON object of messages: ${bad.format()}")
+        }
+        if !validator.at_end() {
+            fail CheckError.new("`${res.shown}` is not a JSON object of messages: trailing content")
+        }
+
+        let prefix: str = match res.ns {
+            .Some(ns) if settings.default_namespace != .Some(ns.clone()) => ns
+            _ => ""
+        }
+        let entries: Map<str, Entry> = locales.remove(res.locale) ?? Map.new<str, Entry>()
+        let cursor: std.json.Cursor = std.json.Cursor.new(raw)
+        match (try walk_json_entries(prefix, mut cursor, res.shown, mut entries)) {
+            .Ok(_) => ()
+            .Err(bad) => fail CheckError.new("`${res.shown}` is not a JSON object of messages: ${bad.format()}")
+        }
+        locales.insert(res.locale.clone(), entries)
+        files.push(res.path.clone())
+    }
+
+    Catalog { files: files, locales: locales }
+}

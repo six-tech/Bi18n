@@ -1,6 +1,0 @@
-namespace bi18n_nfc
-
-/// Temporary Wave 0 marker removed when Wave 4 implements bi18n.nfc.
-pub fn scaffold_ready() -> bool {
-    bi18n.scaffold_ready()
-}

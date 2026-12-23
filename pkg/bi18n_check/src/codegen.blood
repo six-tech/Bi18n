@@ -1,0 +1,294 @@
+namespace bi18n_check
+
+/// Configuration controlling emitted Blood wrapper module generation.
+@derive(Eq)
+pub struct CodegenOptions {
+    /// Target Blood `namespace` declaration emitted at the top of the file.
+    pub target_namespace: str
+    /// Prefix applied to each generated wrapper function name (e.g. `"t_"`).
+    pub fn_prefix: str
+}
+
+/// Default codegen options (`namespace messages`, prefix `t_`).
+pub fn CodegenOptions.default() -> CodegenOptions {
+    CodegenOptions {
+        target_namespace: "messages"
+        fn_prefix: "t_"
+    }
+}
+
+priv fn is_blood_keyword(ident: str) -> bool {
+    match ident {
+        "as" => true
+        "bench" => true
+        "box" => true
+        "break" => true
+        "catch" => true
+        "const" => true
+        "continue" => true
+        "defer" => true
+        "else" => true
+        "ensures" => true
+        "enum" => true
+        "errdefer" => true
+        "extern" => true
+        "fail" => true
+        "fails" => true
+        "false" => true
+        "fn" => true
+        "for" => true
+        "fork" => true
+        "if" => true
+        "impl" => true
+        "in" => true
+        "is" => true
+        "layer" => true
+        "let" => true
+        "linear" => true
+        "loop" => true
+        "match" => true
+        "mod" => true
+        "move" => true
+        "mut" => true
+        "namespace" => true
+        "needs" => true
+        "priv" => true
+        "provide" => true
+        "pub" => true
+        "recur" => true
+        "ref" => true
+        "region" => true
+        "requires" => true
+        "return" => true
+        "self" => true
+        "service" => true
+        "static" => true
+        "struct" => true
+        "super" => true
+        "test" => true
+        "trait" => true
+        "true" => true
+        "try" => true
+        "type" => true
+        "unsafe" => true
+        "use" => true
+        "view" => true
+        "where" => true
+        "while" => true
+        _ => false
+    }
+}
+
+priv fn is_ident_ascii_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+/// Converts a message id or argument name into a valid Blood identifier,
+/// replacing separators (`-`, `.`, `/`, etc.) with `_` and escaping Blood keywords.
+pub fn sanitize_ident(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 2u64)
+    let pos: u64 = 0u64
+    let n: u64 = raw.len()
+    while pos < n {
+        let b: u8 = raw.byte(pos)
+        if b < 0x80u8 {
+            if is_ident_ascii_alnum(b) || b == '_' {
+                out.push_byte(b)
+            } else {
+                out.push_byte('_')
+            }
+            pos += 1u64
+        } else {
+            let dec: std.text.Decoded = std.text.decode_char(raw, pos)
+            out.push_byte('_')
+            pos += dec.len
+        }
+    }
+    let clean: str = out.into_str_lossy()
+    if clean.is_empty() {
+        return "arg"
+    }
+    let first: u8 = clean.byte(0u64)
+    if first >= '0' && first <= '9' {
+        clean = "_$clean"
+    }
+    if is_blood_keyword(clean) || clean == "tr" {
+        clean = "${clean}_"
+    }
+    clean
+}
+
+priv fn make_unique_ident(base: str, mut used: Set<str>) -> str {
+    if used.insert(base.clone()) {
+        return base.clone()
+    }
+    loop (suffix: u64 = 2u64) {
+        let cand: str = "${base}_$suffix"
+        if used.insert(cand.clone()) {
+            return cand
+        }
+        continue(suffix + 1u64)
+    }
+}
+
+priv fn push_escaped_blood_str(mut buf: std.bytes.Bytes, text: str) {
+    let pos: u64 = 0u64
+    let n: u64 = text.len()
+    while pos < n {
+        let b: u8 = text.byte(pos)
+        if b == '\\' {
+            buf.push_str("\\\\")
+            pos += 1u64
+        } else if b == '"' {
+            buf.push_str("\\\"")
+            pos += 1u64
+        } else if b == '$' {
+            buf.push_byte('$')
+            buf.push_byte('$')
+            pos += 1u64
+        } else if b == '\n' {
+            buf.push_str("\\n")
+            pos += 1u64
+        } else if b == '\r' {
+            buf.push_str("\\r")
+            pos += 1u64
+        } else if b == '\t' {
+            buf.push_str("\\t")
+            pos += 1u64
+        } else if b < 0x80u8 {
+            buf.push_byte(b)
+            pos += 1u64
+        } else {
+            let dec: std.text.Decoded = std.text.decode_char(text, pos)
+            for k in 0u64..dec.len {
+                buf.push_byte(text.byte(pos + k))
+            }
+            pos += dec.len
+        }
+    }
+}
+
+/// Merges parameter names and inferred types for `id` across all locales in `catalog`.
+pub fn merge_message_params(catalog: Catalog, id: str) -> Vec<ParamInfo> fails { CheckError } {
+    let merged: Map<str, ParamType> = Map.new<str, ParamType>()
+    let locale_tags: Vec<str> = catalog.sorted_locales()
+    for tag in locale_tags {
+        let .Some(messages) = catalog.locales.lookup(tag) else { continue }
+        let .Some(entry) = messages.lookup(id) else { continue }
+        match entry.arguments {
+            .Ok(_) => ()
+            .Err(problem) => fail CheckError.new("message `$id` in `${entry.file}` $problem")
+        }
+        for info in entry.param_types {
+            let prev: Option<ParamType> = merged.lookup(info.name)
+            let next: ParamType = match prev {
+                .Some(existing) => ParamType.merge(existing, info.param_type)
+                .None => info.param_type
+            }
+            merged.insert(info.name.clone(), next)
+        }
+    }
+    let names: Vec<str> = []
+    for k in merged.keys_view() {
+        names.push(k.clone())
+    }
+    names.sort()
+    let out: Vec<ParamInfo> = []
+    for name in names {
+        let pt: ParamType = merged.lookup(name) ?? .Any
+        out.push(ParamInfo { name: name.clone(), param_type: pt })
+    }
+    out
+}
+
+/// Emits deterministic, lint-clean pure Blood source containing typed wrapper functions
+/// for every message id in `catalog`'s default locale.
+pub fn generate_blood(catalog: Catalog, settings: Settings, opts: CodegenOptions) -> str fails { CheckError } {
+    let .Some(default_pair) = catalog.default_locale_messages(settings.default_locale) else {
+        fail CheckError.new("`${settings.messages}` has no messages for the default locale `${settings.default_locale}`")
+    }
+    let default_msgs: Map<str, Entry> = default_pair.1
+    let ids: Vec<str> = []
+    for k in default_msgs.keys_view() {
+        ids.push(k.clone())
+    }
+    ids.sort()
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("// GENERATED by bi18n.check - DO NOT EDIT BY HAND.\n")
+    out.push_str("namespace ")
+    out.push_str(opts.target_namespace)
+    out.push_str("\n")
+
+    let used_fns: Set<str> = Set.new<str>()
+    for id in ids {
+        let params: Vec<ParamInfo> = merge_message_params(catalog, id)?
+        let raw_fn: str = "${opts.fn_prefix}${sanitize_ident(id)}"
+        let fn_name: str = make_unique_ident(raw_fn, mut used_fns)
+
+        let used_params: Set<str> = Set.new<str>()
+        let param_idents: Vec<str> = []
+        for p in params {
+            param_idents.push(make_unique_ident(sanitize_ident(p.name), mut used_params))
+        }
+
+        out.push_str("\n/// Formats message `")
+        out.push_str(id)
+        out.push_str("`.\n")
+        out.push_str("pub fn ")
+        out.push_str(fn_name)
+        out.push_str("(tr: bi18n.Translator")
+        for i in 0u64..params.len() {
+            out.push_str(", ")
+            out.push_str(param_idents[i])
+            out.push_str(": ")
+            out.push_str(params[i].param_type.to_blood_type())
+        }
+        out.push_str(") -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {\n")
+        if params.is_empty() {
+            out.push_str("    bi18n.t0(tr, \"")
+            push_escaped_blood_str(mut out, id)
+            out.push_str("\")\n")
+        } else {
+            out.push_str("    bi18n.t(tr, \"")
+            push_escaped_blood_str(mut out, id)
+            out.push_str("\", [\n")
+            for i in 0u64..params.len() {
+                out.push_str("        ")
+                match params[i].param_type {
+                    .Str => {
+                        out.push_str("bi18n.arg_str(\"")
+                        push_escaped_blood_str(mut out, params[i].name)
+                        out.push_str("\", ")
+                        out.push_str(param_idents[i])
+                        out.push_str(")\n")
+                    }
+                    .Number => {
+                        out.push_str("bi18n.arg_num(\"")
+                        push_escaped_blood_str(mut out, params[i].name)
+                        out.push_str("\", ")
+                        out.push_str(param_idents[i])
+                        out.push_str(".clone())\n")
+                    }
+                    .DateTime => {
+                        out.push_str("bi18n.arg_dt(\"")
+                        push_escaped_blood_str(mut out, params[i].name)
+                        out.push_str("\", ")
+                        out.push_str(param_idents[i])
+                        out.push_str(")\n")
+                    }
+                    .Any => {
+                        out.push_str("(\"")
+                        push_escaped_blood_str(mut out, params[i].name)
+                        out.push_str("\", ")
+                        out.push_str(param_idents[i])
+                        out.push_str(".clone())\n")
+                    }
+                }
+            }
+            out.push_str("    ])\n")
+        }
+        out.push_str("}\n")
+    }
+    out.into_str_lossy()
+}

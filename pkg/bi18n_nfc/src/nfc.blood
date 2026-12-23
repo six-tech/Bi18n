@@ -1,0 +1,156 @@
+namespace bi18n_nfc
+
+priv const HANGUL_S_BASE: u32 = 0xAC00u32
+priv const HANGUL_L_BASE: u32 = 0x1100u32
+priv const HANGUL_V_BASE: u32 = 0x1161u32
+priv const HANGUL_T_BASE: u32 = 0x11A7u32
+priv const HANGUL_L_COUNT: u32 = 19u32
+priv const HANGUL_V_COUNT: u32 = 21u32
+priv const HANGUL_T_COUNT: u32 = 28u32
+priv const HANGUL_N_COUNT: u32 = 588u32
+priv const HANGUL_S_COUNT: u32 = 11172u32
+
+priv fn is_ascii(text: str) -> bool {
+    let n: u64 = text.len()
+    for i in 0u64..n {
+        if text.byte(i) >= 0x80u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn decompose_cp(cp: u32, mut out: Vec<u32>) {
+    if cp >= HANGUL_S_BASE && cp < HANGUL_S_BASE + HANGUL_S_COUNT {
+        let s_index: u32 = cp - HANGUL_S_BASE
+        let l: u32 = HANGUL_L_BASE + s_index / HANGUL_N_COUNT
+        let v: u32 = HANGUL_V_BASE + (s_index % HANGUL_N_COUNT) / HANGUL_T_COUNT
+        let t: u32 = HANGUL_T_BASE + (s_index % HANGUL_T_COUNT)
+        out.push(l)
+        out.push(v)
+        if t != HANGUL_T_BASE {
+            out.push(t)
+        }
+        return
+    }
+    match canonical_decomposition(cp) {
+        .Some(pair) => {
+            decompose_cp(pair.0, mut out)
+            if pair.1 != 0u32 {
+                decompose_cp(pair.1, mut out)
+            }
+        }
+        .None => out.push(cp)
+    }
+}
+
+priv fn compose_pair(a: u32, b: u32) -> Option<u32> {
+    if a >= HANGUL_L_BASE && a < HANGUL_L_BASE + HANGUL_L_COUNT && b >= HANGUL_V_BASE && b < HANGUL_V_BASE + HANGUL_V_COUNT {
+        let l_idx: u32 = a - HANGUL_L_BASE
+        let v_idx: u32 = b - HANGUL_V_BASE
+        return .Some(HANGUL_S_BASE + (l_idx * HANGUL_V_COUNT + v_idx) * HANGUL_T_COUNT)
+    }
+    if a >= HANGUL_S_BASE && a < HANGUL_S_BASE + HANGUL_S_COUNT && (a - HANGUL_S_BASE) % HANGUL_T_COUNT == 0u32 && b > HANGUL_T_BASE && b < HANGUL_T_BASE + HANGUL_T_COUNT {
+        return .Some(a + (b - HANGUL_T_BASE))
+    }
+    canonical_composition(a, b)
+}
+
+priv fn canonical_order(mut cps: Vec<u32>) {
+    let n: u64 = cps.len()
+    for i in 1u64..n {
+        let cur_cp: u32 = cps[i]
+        let cur_ccc: u8 = canonical_combining_class(cur_cp)
+        if cur_ccc == 0u8 {
+            continue
+        }
+        let j: u64 = i
+        while j > 0u64 {
+            let prev_cp: u32 = cps[j - 1u64]
+            let prev_ccc: u8 = canonical_combining_class(prev_cp)
+            if prev_ccc > cur_ccc {
+                cps[j] = prev_cp
+                cps[j - 1u64] = cur_cp
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+    }
+}
+
+priv fn compose_all(cps: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(cps.len())
+    let starter_pos: Option<u64> = .None
+    let last_ccc: u8 = 0u8
+    for cp in cps {
+        let ccc: u8 = canonical_combining_class(cp)
+        let composed: bool = false
+        if starter_pos is .Some(spos) && (last_ccc == 0u8 || last_ccc < ccc) {
+            let starter: u32 = out[spos]
+            if compose_pair(starter, cp) is .Some(comp) {
+                out[spos] = comp
+                composed = true
+            }
+        }
+        if !composed {
+            out.push(cp)
+            if ccc == 0u8 {
+                starter_pos = .Some(out.len() - 1u64)
+                last_ccc = 0u8
+            } else {
+                last_ccc = ccc
+            }
+        }
+    }
+    out
+}
+
+priv fn push_utf8_scalar(mut buf: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        buf.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        buf.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        buf.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        buf.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        buf.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        buf.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        buf.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        buf.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        buf.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        buf.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+/// Normalizes UTF-8 `text` to Unicode Normalization Form C (UAX #15):
+/// canonical decomposition (including Hangul), canonical combining class ordering,
+/// and canonical composition excluding Unicode composition exclusions.
+pub fn normalize_nfc(text: str) -> str {
+    if is_ascii(text) {
+        return text.clone()
+    }
+    let decomp: Vec<u32> = Vec.with_capacity<u32>(text.len())
+    let pos: u64 = 0u64
+    let n: u64 = text.len()
+    while pos < n {
+        let dec: std.text.Decoded = std.text.decode_char(text, pos)
+        decompose_cp(dec.c, mut decomp)
+        pos += dec.len
+    }
+    canonical_order(mut decomp)
+    let comp: Vec<u32> = compose_all(decomp.view_of())
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
+    for cp in comp {
+        push_utf8_scalar(mut out, cp)
+    }
+    out.into_str_lossy()
+}
+
+/// Opt-in `bi18n.Normalizer` layer performing full Unicode UAX #15 NFC normalization.
+pub layer UnicodeNfc: bi18n.Normalizer {
+    pub fn normalize(text: str) -> str {
+        normalize_nfc(text)
+    }
+}

@@ -6,6 +6,7 @@ Package {
     test_caps: [.Fs, .Env, .Stdio]
     deps: [
         Dep { name: "bi18n" }
+        Dep { name: "bi18n.nfc" }
         Dep { name: "toml", source: .Blood }
     ]
 }

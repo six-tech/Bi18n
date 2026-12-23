@@ -1,0 +1,226 @@
+namespace bi18n_check
+
+/// Result of checking a message call against a project catalog.
+@derive(Eq)
+pub struct CheckResult {
+    /// Resource file paths consulted when checking.
+    pub files: Vec<str>
+    /// Diagnostic messages (empty when the call is valid).
+    pub errors: Vec<str>
+}
+
+priv fn decode_scalars(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    let pos: u64 = 0u64
+    let n: u64 = text.len()
+    while pos < n {
+        let dec: std.text.Decoded = std.text.decode_char(text, pos)
+        out.push(dec.c)
+        pos += dec.len
+    }
+    out
+}
+
+/// Computes Levenshtein edit distance between `a` and `b` in Unicode scalar values.
+pub fn distance(a: str, b: str) -> u64 {
+    let sa: Vec<std.text.Char> = decode_scalars(a)
+    let sb: Vec<std.text.Char> = decode_scalars(b)
+    let blen: u64 = sb.len()
+    let row: Vec<u64> = Vec.with_capacity<u64>(blen + 1u64)
+    for j in 0u64..=blen {
+        row.push(j)
+    }
+    for i in 0u64..sa.len() {
+        let ca: std.text.Char = sa[i]
+        let prev: u64 = row[0u64]
+        row[0u64] = i + 1u64
+        for j in 0u64..blen {
+            let cost: u64 = if ca == sb[j] { 0u64 } else { 1u64 }
+            let subst: u64 = prev + cost
+            prev = row[j + 1u64]
+            let del: u64 = prev + 1u64
+            let ins: u64 = row[j] + 1u64
+            let best: u64 = if subst < del { subst } else { del }
+            if ins < best { best = ins }
+            row[j + 1u64] = best
+        }
+    }
+    row[blen]
+}
+
+/// Returns the candidate closest to `id` if within `max(char_len(id) / 3, 1)` edits.
+pub fn closest(id: str, ids: [str]) -> Option<str> {
+    let id_chars: u64 = decode_scalars(id).len()
+    let div: u64 = id_chars / 3u64
+    let limit: u64 = if div > 1u64 { div } else { 1u64 }
+    let best_dist: u64 = limit + 1u64
+    let best_id: Option<str> = .None
+    for cand in ids {
+        let d: u64 = distance(id, cand)
+        if d <= limit && d < best_dist {
+            best_dist = d
+            best_id = .Some(cand.clone())
+        }
+    }
+    best_id
+}
+
+priv fn format_list(items: [str]) -> str {
+    let n: u64 = items.len()
+    if n == 0u64 {
+        return ""
+    }
+    if n == 1u64 {
+        return items[0u64].clone()
+    }
+    let prefix: Vec<str> = []
+    for i in 0u64..(n - 1u64) {
+        prefix.push(items[i].clone())
+    }
+    let head: str = std.text.join(prefix, ", ")
+    let last: str = items[n - 1u64]
+    "$head and $last"
+}
+
+/// Validates a message id literal requirement (mirrors `dxn_i18n_macros`'s literal id check).
+pub fn check_id_literal(is_literal: bool, id: str) -> Result<str, str> {
+    if !is_literal {
+        return .Err("a checked message id is a string literal; `bi18n.t` takes an id made at run time")
+    }
+    .Ok(id.clone())
+}
+
+/// Validates calling message `id` with `args` against a loaded `Catalog` (pure).
+pub fn check_call(catalog: Catalog, settings: Settings, id: str, args: [str]) -> Vec<str> {
+    let .Some(default_pair) = catalog.default_locale_messages(settings.default_locale) else {
+        return ["`${settings.messages}` has no messages for the default locale `${settings.default_locale}`; set `default-locale` in `[package.metadata.dxn_i18n]`"]
+    }
+    let default_tag: str = default_pair.0
+    let default_msgs: Map<str, Entry> = default_pair.1
+    if !default_msgs.contains(id) {
+        let default_keys: Vec<str> = []
+        for k in default_msgs.keys_view() {
+            default_keys.push(k.clone())
+        }
+        default_keys.sort()
+        let msg: str = "no message `$id` in the default locale `$default_tag` (`${settings.messages}`)"
+        if closest(id, default_keys.view_of()) is .Some(near) {
+            msg.push("; did you mean `$near`?")
+        }
+        return [msg]
+    }
+
+    let errors: Vec<str> = []
+    let readers: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    let translations: u64 = 0u64
+    let locale_tags: Vec<str> = catalog.sorted_locales()
+
+    for tag in locale_tags {
+        let .Some(messages) = catalog.locales.lookup(tag) else { continue }
+        let .Some(entry) = messages.lookup(id) else { continue }
+        translations += 1u64
+        match entry.arguments {
+            .Ok(arg_list) => {
+                for arg in arg_list {
+                    let list: Vec<str> = readers.remove(arg) ?? []
+                    list.push(tag.clone())
+                    readers.insert(arg.clone(), list)
+                }
+            }
+            .Err(problem) => {
+                errors.push("message `$id` in `${entry.file}` $problem")
+            }
+        }
+    }
+
+    let reader_keys: Vec<str> = []
+    for k in readers.keys_view() {
+        reader_keys.push(k.clone())
+    }
+    reader_keys.sort()
+
+    let given: Set<str> = Set.new<str>()
+    for raw_arg in args {
+        let norm: str = bi18n_nfc.normalize_nfc(raw_arg)
+        if !given.insert(norm.clone()) {
+            errors.push("the argument `$$$norm` is given twice")
+        } else if !readers.contains(norm) {
+            let takes: str = if reader_keys.is_empty() {
+                "it takes no arguments"
+            } else {
+                let labeled: Vec<str> = []
+                for rk in reader_keys {
+                    labeled.push("`$$$rk`")
+                }
+                "it takes ${format_list(labeled.view_of())}"
+            }
+            errors.push("message `$id` has no argument `$$$norm`; $takes")
+        }
+    }
+
+    for arg in reader_keys {
+        if given.contains(arg) {
+            continue
+        }
+        let msg: str = "message `$id` needs the argument `$$$arg`"
+        if readers.lookup(arg) is .Some(locs) {
+            if locs.len() < translations {
+                let labeled_locs: Vec<str> = []
+                for loc in locs {
+                    labeled_locs.push("`$loc`")
+                }
+                msg.push(", which its ${format_list(labeled_locs.view_of())} translation reads")
+            }
+        }
+        errors.push(msg)
+    }
+
+    errors
+}
+
+/// Loads metadata & catalog from `manifest_dir` and validates `(id, args)`.
+pub fn check_t(manifest_dir: Option<str>, id: str, args: [str]) -> CheckResult needs { std.sys.Fs } {
+    check_with_defaults(manifest_dir, id, args, [])
+}
+
+/// Applies framework default overrides, then manifest metadata, loads catalog, and validates `(id, args)`.
+pub fn check_with_defaults(
+    manifest_dir: Option<str>,
+    id: str,
+    args: [str],
+    defaults: [(str, str)],
+) -> CheckResult needs { std.sys.Fs } {
+    let .Some(dir) = manifest_dir else {
+        return CheckResult {
+            files: []
+            errors: ["CARGO_MANIFEST_DIR is not set; checked messages are read beside the Cargo.toml of the crate being built"]
+        }
+    }
+    let settings: Settings = Settings.default()
+    for pair in defaults {
+        match pair.0 {
+            "messages" => settings.messages = pair.1.clone()
+            "default_locale" => settings.default_locale = pair.1.clone()
+            "default_namespace" => settings.default_namespace = .Some(pair.1.clone())
+            other => {
+                return CheckResult {
+                    files: []
+                    errors: ["`$other` is no setting; the settings are `messages`, `default_locale` and `default_namespace`"]
+                }
+            }
+        }
+    }
+    let resolved: Settings = match (try load_settings(dir, settings)) {
+        .Ok(s) => s
+        .Err(err) => return CheckResult { files: [], errors: [err.message] }
+    }
+    let catalog: Catalog = match (try load_catalog(dir, resolved)) {
+        .Ok(c) => c
+        .Err(err) => return CheckResult { files: [], errors: [err.message] }
+    }
+    let errs: Vec<str> = check_call(catalog, resolved, id, args)
+    CheckResult {
+        files: catalog.files
+        errors: errs
+    }
+}
