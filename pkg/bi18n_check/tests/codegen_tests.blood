@@ -9,35 +9,57 @@ priv fn cg_tests_base_dir() -> str needs { std.sys.Fs } {
     }
 }
 
+priv fn cg_build_translator() -> bi18n.Translator needs { std.sys.Fs, bi18n.Normalizer } fails { std.sys.IoError, std.Malformed, bintl.IntlError, bi18n.LoadError } {
+    let base: str = "${cg_tests_base_dir()}/locales"
+    let en_b: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
+    en_b.add_json(std.sys.Fs.read_text("$base/en.json")?)?
+    en_b.add_json(std.sys.Fs.read_text("$base/en/translation.json")?)?
+    en_b.add_json_with_prefix("checkout", std.sys.Fs.read_text("$base/en/checkout.json")?)?
+    let hr_b: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("hr")?)
+    hr_b.add_json(std.sys.Fs.read_text("$base/hr.json")?)?
+    let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
+    tr.add_bundle(en_b)
+    tr.add_bundle(hr_b)
+    tr
+}
+
 test "codegen_emits_typed_deterministic_blood_wrappers" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        let base: str = cg_tests_base_dir()
         let settings: Settings = Settings {
             messages: "locales"
             default_locale: "en"
             default_namespace: .Some("translation")
         }
-        let cat: Catalog = load_catalog(cg_tests_base_dir(), settings)?
-        let opts: CodegenOptions = CodegenOptions.default()
-        let src1: str = generate_blood(cat, settings, opts)?
-        let src2: str = generate_blood(cat, settings, opts)?
+        let cat: Catalog = load_catalog(base, settings)?
+        let options: CodegenOptions = CodegenOptions {
+            target_namespace: "bi18n_check"
+            fn_prefix: "t_"
+        }
+        let src1: str = generate_blood(cat, settings, options)?
+        let src2: str = generate_blood(cat, settings, options)?
         assert src1 == src2
 
-        assert src1.contains("namespace messages")
-        assert src1.contains("pub fn t_cart_items(tr: bi18n.Translator, count: bintl.Number) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
-        assert src1.contains("pub fn t_checkout_title(tr: bi18n.Translator) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
-        assert src1.contains("pub fn t_checkout_total(tr: bi18n.Translator, amount: bintl.Number) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
-        assert src1.contains("pub fn t_greeting(tr: bi18n.Translator, gender: str, name: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
-        assert src1.contains("pub fn t_hello(tr: bi18n.Translator, name: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
-        assert src1.contains("pub fn t_profile(tr: bi18n.Translator, type_: bi18n.Value, user_id: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
-        assert src1.contains("pub fn t_welcome(tr: bi18n.Translator) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem }")
+        // Drift check against checked-in generated_messages.blood compiled and linted in this package
+        let checked_in: str = std.sys.Fs.read_text("$base/generated_messages.blood")?
+        assert src1 == checked_in
 
-        assert src1.contains("bi18n.arg_num(\"count\", count.clone())")
-        assert src1.contains("bi18n.arg_num(\"amount\", amount.clone())")
-        assert src1.contains("bi18n.arg_str(\"gender\", gender)")
-        assert src1.contains("(\"user-id\", user_id.clone())")
-        assert src1.contains("(\"type\", type_.clone())")
-        assert src1.contains("bi18n.t0(tr, \"welcome\")")
-        assert src1.contains("bi18n.t0(tr, \"checkout.title\")")
+        // Default CodegenOptions emits `namespace messages`
+        let default_src: str = generate_blood(cat, settings, CodegenOptions.default())?
+        assert default_src.contains("namespace messages")
+
+        // Execute every emitted typed wrapper across en and hr locales
+        let tr: bi18n.Translator = cg_build_translator()?
+        assert t_hello(tr, .String("Ana")) == "Hello, Ana!"
+        assert t_cart_items(tr, bintl.Number.from_i64(1i64)) == "One item"
+        assert t_welcome(tr) == "Welcome!"
+        assert t_checkout_title(tr) == "Checkout"
+        assert t_checkout_total(tr, bintl.Number.parse("12.5")?) == "Total: \u{20AC}12.50"
+        assert t_profile(tr, .String("an admin"), bi18n.Value.from_i64(7i64)) == "User 7 is an admin."
+        assert t_greeting(tr, "female", .String("Ana")) == "Hi, Ana."
+        tr.set_locale(bintl.parse_locale("hr")?)
+        assert t_greeting(tr, "female", .String("Ana")) == "Bok, Ana, dobro do\u{161}la."
+        assert t_cart_items(tr, bintl.Number.from_i64(3i64)) == "3 artikla"
 
         // Deterministic sorted order
         let p_cart: u64 = src1.find("pub fn t_cart_items")?

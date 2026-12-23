@@ -74,7 +74,6 @@ test "a_call_that_checks_includes_all_five_locale_files" {
 test "every_way_of_naming_an_argument_counts" {
     provide { std.sys.SystemFs } {
         assert check_fixture("app", "hello", ["name"]).errors.is_empty()
-        assert check_fixture("app", "hello", ["name"]).errors.is_empty()
         assert check_fixture("app", "greeting", ["name", "gender"]).errors.is_empty()
         assert check_fixture("app", "welcome", []).errors.is_empty()
         // NFC equivalence: decomposed `e\u{301}` matches composed `\u{e9}` if present, and args normalize via NFC
