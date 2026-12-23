@@ -5,7 +5,7 @@ Lock {
       url: "https://github.com/six-tech/BIntl.git"
       version: "0.1.2"
       ref: "refs/tags/v0.1.2"
-      commit: "6b835768f464fa039f2364eb0b9910d59467d17a"
+      commit: "e89d0a2de9141230559725d235e2b577190eeb31"
       hash: "blake3:f4e01fdf909f23737930817511723c4b688bff1a3fa97ee789e8e748f3979242"
       path: "pkg/bintl"
     }

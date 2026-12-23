@@ -61,6 +61,7 @@ jobs:
 
       - name: Check, Lint & Test
         run: |
+          blood pkg fetch
           blood check
           blood lint
           blood test --all-reaching
