@@ -1,0 +1,416 @@
+namespace bi18n_check
+
+/// Diagnostic severity level for whole-catalog validation.
+@derive(Copy, Eq, std.Json)
+pub enum Severity {
+    Error
+    Warning
+    Info
+}
+
+/// Machine-readable diagnostic produced by catalog validation and manifest loading.
+@derive(Eq, std.Json)
+pub struct Diagnostic {
+    pub severity: Severity
+    pub code: str
+    pub file: Option<str>
+    pub locale: Option<str>
+    pub key: Option<str>
+    pub message: str
+}
+
+/// Result of whole-catalog validation containing resolved settings, loaded catalog, and diagnostics.
+@derive(Eq)
+pub struct ValidationReport {
+    pub settings: Settings
+    pub catalog: Catalog
+    pub diagnostics: Vec<Diagnostic>
+}
+
+/// Returns `true` when `r` contains at least one `Severity.Error` diagnostic.
+pub fn ValidationReport.has_errors(r: ValidationReport) -> bool {
+    for d in r.diagnostics {
+        if d.severity == .Error {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns the number of `Severity.Error` diagnostics in `r`.
+pub fn ValidationReport.error_count(r: ValidationReport) -> u64 {
+    let count: u64 = 0u64
+    for d in r.diagnostics {
+        if d.severity == .Error {
+            count += 1u64
+        }
+    }
+    count
+}
+
+/// Returns the number of `Severity.Warning` diagnostics in `r`.
+pub fn ValidationReport.warning_count(r: ValidationReport) -> u64 {
+    let count: u64 = 0u64
+    for d in r.diagnostics {
+        if d.severity == .Warning {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn severity_rank(sev: Severity) -> u8 {
+    match sev {
+        .Error => 0u8
+        .Warning => 1u8
+        .Info => 2u8
+    }
+}
+
+priv fn cmp_str(a: str, b: str) -> Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn cmp_opt_str(a: Option<str>, b: Option<str>) -> Ordering {
+    match (a, b) {
+        (.None, .None) => .Equal
+        (.None, .Some(_)) => .Less
+        (.Some(_), .None) => .Greater
+        (.Some(sa), .Some(sb)) => cmp_str(sa, sb)
+    }
+}
+
+priv fn cmp_diagnostic(a: Diagnostic, b: Diagnostic) -> Ordering {
+    let ra: u8 = severity_rank(a.severity)
+    let rb: u8 = severity_rank(b.severity)
+    if ra < rb {
+        return .Less
+    }
+    if ra > rb {
+        return .Greater
+    }
+    let c_code: Ordering = cmp_str(a.code, b.code)
+    if c_code != .Equal {
+        return c_code
+    }
+    let c_locale: Ordering = cmp_opt_str(a.locale, b.locale)
+    if c_locale != .Equal {
+        return c_locale
+    }
+    let c_key: Ordering = cmp_opt_str(a.key, b.key)
+    if c_key != .Equal {
+        return c_key
+    }
+    let c_file: Ordering = cmp_opt_str(a.file, b.file)
+    if c_file != .Equal {
+        return c_file
+    }
+    cmp_str(a.message, b.message)
+}
+
+priv fn sort_diagnostics(mut diags: Vec<Diagnostic>) {
+    diags.sort_by { a, b => cmp_diagnostic(a, b) }
+}
+
+priv fn bcp47_parent(tag: str) -> Option<str> {
+    let n: u64 = tag.len()
+    let last_sep: Option<u64> = .None
+    for i in 0u64..n {
+        let b: u8 = tag.byte(i)
+        if b == '-' || b == '_' {
+            last_sep = .Some(i)
+        }
+    }
+    let .Some(idx) = last_sep else { return .None }
+    if idx == 0u64 {
+        return .None
+    }
+    let prefix: str = tag[0u64..idx].clone()
+    .Some(prefix)
+}
+
+priv fn catalog_locale_has_key(catalog: Catalog, locale_tag: str, key: str) -> bool {
+    for k in catalog.locales.keys_view() {
+        if same_locale(k, locale_tag) {
+            if catalog.locales.get_view(k) is .Some(entries) {
+                if entries.contains(key) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn has_key_with_inheritance(catalog: Catalog, tag: str, key: str) -> bool {
+    if catalog_locale_has_key(catalog, tag, key) {
+        return true
+    }
+    loop (cur: str = tag.clone()) {
+        let .Some(parent) = bcp47_parent(cur) else { break false }
+        if catalog_locale_has_key(catalog, parent, key) {
+            break true
+        }
+        continue(parent)
+    }
+}
+
+priv fn catalog_has_locale_entries(catalog: Catalog, locale_tag: str) -> bool {
+    for k in catalog.locales.keys_view() {
+        if same_locale(k, locale_tag) {
+            if catalog.locales.get_view(k) is .Some(entries) {
+                if !entries.is_empty() {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn format_arg_set(args: [str]) -> str {
+    let labeled: Vec<str> = Vec.with_capacity<str>(args.len())
+    for a in args {
+        labeled.push("$$$a")
+    }
+    std.text.join(labeled, ", ")
+}
+
+priv fn validate_resources(
+    move settings: Settings,
+    move resources: Vec<InMemoryResource>,
+    move initial_diags: Vec<Diagnostic>,
+) -> ValidationReport {
+    let diagnostics: Vec<Diagnostic> = initial_diags
+    let files: Vec<str> = []
+    let locales: Map<str, Map<str, Entry>> = Map.new<str, Map<str, Entry>>()
+
+    for res in resources {
+        files.push(res.path.clone())
+        let prefix: str = match res.ns {
+            .Some(ns) if settings.default_namespace != .Some(ns.clone()) => ns
+            _ => ""
+        }
+        let entries: Map<str, Entry> = locales.remove(res.locale) ?? Map.new<str, Entry>()
+        match (try ingest_json_resource_with_diags(res, prefix, mut entries, mut diagnostics)) {
+            .Ok(_) => ()
+            .Err(err) => {
+                diagnostics.push(Diagnostic {
+                    severity: .Error
+                    code: "bi18n/invalid-json"
+                    file: .Some(res.shown.clone())
+                    locale: .Some(res.locale.clone())
+                    key: .None
+                    message: err.message
+                })
+            }
+        }
+        locales.insert(res.locale.clone(), entries)
+    }
+
+    let catalog: Catalog = Catalog { files: files, locales: locales }
+
+    // Check declared locales
+    let seen_declared: Vec<str> = []
+    for decl in settings.locales {
+        let already: bool = for prev in seen_declared {
+            if same_locale(prev, decl) {
+                break true
+            }
+        } else {
+            false
+        }
+        if already {
+            continue
+        }
+        seen_declared.push(decl.clone())
+        if !catalog_has_locale_entries(catalog, decl) {
+            diagnostics.push(Diagnostic {
+                severity: .Warning
+                code: "bi18n/missing-declared-locale"
+                file: .None
+                locale: .Some(decl.clone())
+                key: .None
+                message: "declared locale `$decl` has no messages in catalog"
+            })
+        }
+    }
+
+    // Check default locale presence and cross-locale coherence
+    let default_pair_opt: Option<(str, Map<str, Entry>)> = catalog.default_locale_messages(settings.default_locale)
+    let has_default: bool = match default_pair_opt {
+        .Some(pair) => !pair.1.is_empty()
+        .None => false
+    }
+    if !has_default {
+        diagnostics.push(Diagnostic {
+            severity: .Error
+            code: "bi18n/missing-default-locale"
+            file: .None
+            locale: .Some(settings.default_locale.clone())
+            key: .None
+            message: "no messages loaded for default locale `${settings.default_locale}`"
+        })
+    } else if default_pair_opt is .Some(default_pair) {
+        let default_tag: str = default_pair.0.clone()
+        let default_msgs: Map<str, Entry> = default_pair.1.clone()
+        let default_keys: Vec<str> = []
+        for k in default_msgs.keys_view() {
+            default_keys.push(k.clone())
+        }
+        default_keys.sort()
+
+        let locale_tags: Vec<str> = catalog.sorted_locales()
+        for tag in locale_tags {
+            if same_locale(tag, default_tag) {
+                continue
+            }
+            let .Some(loc_msgs) = catalog.locales.lookup(tag) else { continue }
+
+            // Missing keys (respecting BCP-47 parent-subtag inheritance)
+            for key in default_keys {
+                if !has_key_with_inheritance(catalog, tag, key) {
+                    diagnostics.push(Diagnostic {
+                        severity: .Warning
+                        code: "bi18n/missing-key"
+                        file: .None
+                        locale: .Some(tag.clone())
+                        key: .Some(key.clone())
+                        message: "locale `$tag` is missing message `$key` defined in default locale `$default_tag`"
+                    })
+                }
+            }
+
+            // Extra keys & cross-locale argument mismatches
+            let loc_keys: Vec<str> = []
+            for k in loc_msgs.keys_view() {
+                loc_keys.push(k.clone())
+            }
+            loc_keys.sort()
+
+            for key in loc_keys {
+                let .Some(loc_entry) = loc_msgs.lookup(key) else { continue }
+                if default_msgs.lookup(key) is .Some(def_entry) {
+                    match (def_entry.arguments, loc_entry.arguments) {
+                        (.Ok(def_args), .Ok(loc_args)) => {
+                            if def_args != loc_args {
+                                diagnostics.push(Diagnostic {
+                                    severity: .Warning
+                                    code: "bi18n/mismatched-args"
+                                    file: .Some(loc_entry.file.clone())
+                                    locale: .Some(tag.clone())
+                                    key: .Some(key.clone())
+                                    message: "message `$key` in locale `$tag` uses arguments [${format_arg_set(loc_args.view_of())}] instead of default locale `$default_tag` arguments [${format_arg_set(def_args.view_of())}]"
+                                })
+                            }
+                        }
+                        _ => ()
+                    }
+                } else {
+                    diagnostics.push(Diagnostic {
+                        severity: .Warning
+                        code: "bi18n/extra-key"
+                        file: .Some(loc_entry.file.clone())
+                        locale: .Some(tag.clone())
+                        key: .Some(key.clone())
+                        message: "locale `$tag` defines extra message `$key` not present in default locale `$default_tag`"
+                    })
+                }
+            }
+        }
+    }
+
+    sort_diagnostics(mut diagnostics)
+    ValidationReport {
+        settings: settings
+        catalog: catalog
+        diagnostics: diagnostics
+    }
+}
+
+/// Validates a `tinto.json` manifest and an in-memory map of locale JSON files (pure, zero `needs`).
+pub fn validate_catalogs_in_memory(manifest_json: str, files: Map<str, str>) -> ValidationReport {
+    let defaults: Settings = Settings.default()
+    let settings: Settings = match (try parse_tinto_settings(manifest_json, defaults)) {
+        .Ok(s) => s
+        .Err(err) => {
+            let diag: Diagnostic = Diagnostic {
+                severity: .Error
+                code: "bi18n/invalid-manifest"
+                file: .Some("tinto.json")
+                locale: .None
+                key: .None
+                message: err.message
+            }
+            return ValidationReport {
+                settings: defaults.clone()
+                catalog: Catalog { files: [], locales: Map.new<str, Map<str, Entry>>() }
+                diagnostics: [diag]
+            }
+        }
+    }
+    let resources: Vec<InMemoryResource> = collect_in_memory_resources(settings, files)
+    validate_resources(move settings, move resources, [])
+}
+
+/// Validates all locale catalogs on disk under `manifest_dir`, carrying manifest warnings
+/// (such as `bi18n/deprecated-config`) into the returned `ValidationReport`.
+pub fn validate_catalogs(manifest_dir: str, defaults: Settings) -> ValidationReport needs { std.sys.Fs } {
+    let loaded: LoadedSettings = match (try load_settings_with_info(manifest_dir, defaults)) {
+        .Ok(info) => info
+        .Err(err) => {
+            let diag: Diagnostic = Diagnostic {
+                severity: .Error
+                code: "bi18n/invalid-manifest"
+                file: .None
+                locale: .None
+                key: .None
+                message: err.message
+            }
+            return ValidationReport {
+                settings: defaults.clone()
+                catalog: Catalog { files: [], locales: Map.new<str, Map<str, Entry>>() }
+                diagnostics: [diag]
+            }
+        }
+    }
+    let settings: Settings = loaded.settings
+    let dir: str = join_posix(manifest_dir, settings.messages)
+    let initial_diags: Vec<Diagnostic> = loaded.warnings
+    let resources: Vec<InMemoryResource> = []
+    match (try discover_resources(dir, settings.messages)) {
+        .Ok(disk_res) => {
+            for res in disk_res {
+                match (try read_utf8_file(res.path, res.shown)) {
+                    .Ok(text) => {
+                        resources.push(InMemoryResource {
+                            path: res.path.clone()
+                            shown: res.shown.clone()
+                            locale: res.locale.clone()
+                            ns: res.ns.clone()
+                            text: text
+                        })
+                    }
+                    .Err(err) => {
+                        initial_diags.push(Diagnostic {
+                            severity: .Error
+                            code: "bi18n/invalid-json"
+                            file: .Some(res.shown.clone())
+                            locale: .Some(res.locale.clone())
+                            key: .None
+                            message: err.message
+                        })
+                    }
+                }
+            }
+        }
+        .Err(_) => ()
+    }
+    validate_resources(move settings, move resources, move initial_diags)
+}

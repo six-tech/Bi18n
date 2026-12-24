@@ -31,6 +31,12 @@ pub struct Settings {
     pub default_locale: str
     /// Optional namespace whose ids are not prefixed with `<namespace>.`.
     pub default_namespace: Option<str>
+    /// Declared locales expected by the project (e.g. `["en", "hr"]`).
+    pub locales: Vec<str> = []
+    /// Fallback locale tags configured for runtime resolution.
+    pub fallback_locales: Vec<str> = []
+    /// Configured IANA time zone identifiers (if any).
+    pub time_zones: Vec<str> = []
 }
 
 /// Returns default settings: `messages = "locales"`, `default_locale = "en"`, no default namespace.
@@ -39,7 +45,97 @@ pub fn Settings.default() -> Settings {
         messages: "locales"
         default_locale: "en"
         default_namespace: .None
+        locales: []
+        fallback_locales: []
+        time_zones: []
     }
+}
+
+/// Authoritative manifest source from which `Settings` were loaded.
+@derive(Copy, Eq)
+pub enum ManifestSource {
+    TintoJson
+    Bi18nJson
+    Bi18nToml
+    CargoBi18n
+    CargoDxnI18nLegacy
+}
+
+/// Resolved settings paired with their manifest origin and any manifest-level warnings.
+@derive(Eq)
+pub struct LoadedSettings {
+    pub settings: Settings
+    pub source: ManifestSource
+    pub warnings: Vec<Diagnostic>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct I18nJsonConfig {
+    locales: Option<Vec<str>>
+    default_locale: Option<str>
+    fallback_locales: Option<Vec<str>>
+    locales_dir: Option<str>
+    default_namespace: Option<str>
+    time_zones: Option<Vec<str>>
+}
+
+@derive(std.Json)
+priv struct TintoManifestJson {
+    i18n: Option<I18nJsonConfig>
+}
+
+priv fn apply_i18n_json_config(cfg: I18nJsonConfig, defaults: Settings) -> Settings {
+    let out: Settings = defaults.clone()
+    if cfg.locales_dir is .Some(v) {
+        out.messages = v.clone()
+    }
+    if cfg.default_locale is .Some(v) {
+        out.default_locale = v.clone()
+    }
+    if cfg.default_namespace is .Some(v) {
+        out.default_namespace = if v.is_empty() { .None } else { .Some(v.clone()) }
+    }
+    if cfg.locales is .Some(v) {
+        out.locales = v.clone()
+    }
+    if cfg.fallback_locales is .Some(v) {
+        out.fallback_locales = v.clone()
+    }
+    if cfg.time_zones is .Some(v) {
+        out.time_zones = v.clone()
+    }
+    out
+}
+
+/// Parses nested `"i18n"` settings from `tinto.json` text (pure, zero `needs`).
+/// Empty/whitespace input, missing `"i18n"`, or `"i18n": null` returns `defaults`.
+/// Top-level keys outside `"i18n"` are ignored.
+pub fn parse_tinto_settings(manifest_json: str, defaults: Settings) -> Settings fails { CheckError } {
+    if manifest_json.trim().is_empty() {
+        return defaults.clone()
+    }
+    let doc: TintoManifestJson = match (try std.json.decode<TintoManifestJson>(manifest_json)) {
+        .Ok(d) => d
+        .Err(bad) => fail CheckError.new("invalid `tinto.json`: ${bad.format()}")
+    }
+    match doc.i18n {
+        .Some(cfg) => apply_i18n_json_config(cfg, defaults)
+        .None => defaults.clone()
+    }
+}
+
+/// Parses top-level settings from standalone `bi18n.json` text (pure, zero `needs`).
+/// Empty/whitespace input returns `defaults`.
+pub fn parse_bi18n_json_settings(json: str, defaults: Settings) -> Settings fails { CheckError } {
+    if json.trim().is_empty() {
+        return defaults.clone()
+    }
+    let cfg: I18nJsonConfig = match (try std.json.decode<I18nJsonConfig>(json)) {
+        .Ok(c) => c
+        .Err(bad) => fail CheckError.new("invalid `bi18n.json`: ${bad.format()}")
+    }
+    apply_i18n_json_config(cfg, defaults)
 }
 
 /// Inferred Blood parameter type for a message argument during code generation.
@@ -176,30 +272,87 @@ priv fn strip_json_ext(name: str) -> Option<str> {
     .Some(out.into_str_lossy())
 }
 
+priv fn parse_toml_str_array(
+    value: toml.Value,
+    key_prefix: str,
+    key: str,
+    file_label: str,
+) -> Vec<str> fails { CheckError } {
+    match value {
+        .Array { items } => {
+            let out: Vec<str> = Vec.with_capacity<str>(items.len())
+            for item in items {
+                match item {
+                    .Str { v } => out.push(v.clone())
+                    _ => fail CheckError.new("`$key_prefix.$key` in $file_label is not an array of strings")
+                }
+            }
+            out
+        }
+        _ => fail CheckError.new("`$key_prefix.$key` in $file_label is not an array of strings")
+    }
+}
+
 priv fn apply_metadata_table(
     entries: [toml.Entry],
-    table_label: str,
     key_prefix: str,
     file_label: str,
+    allow_extended: bool,
     mut settings: Settings,
 ) -> Settings fails { CheckError } {
     for entry in entries {
-        let val_str: str = match entry.value {
-            .Str { v } => v.clone()
-            _ => fail CheckError.new("`$key_prefix.${entry.key}` in $file_label is not a string")
-        }
         match entry.key {
-            "messages" => settings.messages = val_str
-            "default-locale" => settings.default_locale = val_str
-            "default-namespace" => settings.default_namespace = .Some(val_str)
-            other => fail CheckError.new("`$key_prefix.$other` in $file_label is no setting; the settings are `messages`, `default-locale` and `default-namespace`")
+            "messages" => {
+                let val_str: str = match entry.value {
+                    .Str { v } => v.clone()
+                    _ => fail CheckError.new("`$key_prefix.${entry.key}` in $file_label is not a string")
+                }
+                settings.messages = val_str
+            }
+            "default-locale" => {
+                let val_str: str = match entry.value {
+                    .Str { v } => v.clone()
+                    _ => fail CheckError.new("`$key_prefix.${entry.key}` in $file_label is not a string")
+                }
+                settings.default_locale = val_str
+            }
+            "default-namespace" => {
+                let val_str: str = match entry.value {
+                    .Str { v } => v.clone()
+                    _ => fail CheckError.new("`$key_prefix.${entry.key}` in $file_label is not a string")
+                }
+                settings.default_namespace = .Some(val_str)
+            }
+            "locales" if allow_extended => {
+                settings.locales = parse_toml_str_array(entry.value, key_prefix, entry.key, file_label)?
+            }
+            "fallback-locales" if allow_extended => {
+                settings.fallback_locales = parse_toml_str_array(entry.value, key_prefix, entry.key, file_label)?
+            }
+            "time-zones" if allow_extended => {
+                settings.time_zones = parse_toml_str_array(entry.value, key_prefix, entry.key, file_label)?
+            }
+            other => {
+                if !allow_extended {
+                    match entry.value {
+                        .Str { .. } => ()
+                        _ => fail CheckError.new("`$key_prefix.$other` in $file_label is not a string")
+                    }
+                    fail CheckError.new("`$key_prefix.$other` in $file_label is no setting; the settings are `messages`, `default-locale` and `default-namespace`")
+                }
+                fail CheckError.new("`$key_prefix.$other` in $file_label is no setting; the settings are `messages`, `default-locale`, `default-namespace`, `locales`, `fallback-locales` and `time-zones`")
+            }
         }
     }
-    let _unused: str = table_label
     settings.clone()
 }
 
-priv fn read_settings_from_toml(text: str, file_label: str, defaults: Settings) -> Settings fails { CheckError } {
+priv fn read_settings_from_toml_with_info(
+    text: str,
+    file_label: str,
+    default_source: ManifestSource,
+    defaults: Settings,
+) -> LoadedSettings fails { CheckError } {
     let out: Settings = defaults.clone()
     let doc: toml.Value = match (try toml.parse(text)) {
         .Ok(v) => v
@@ -208,32 +361,54 @@ priv fn read_settings_from_toml(text: str, file_label: str, defaults: Settings) 
     if doc.get("package") is .Some(pkg) {
         if pkg.get("metadata") is .Some(meta) {
             if meta.get("dxn_i18n") is .Some(cfg) {
-                return match cfg {
+                let resolved: Settings = match cfg {
                     .Table { entries } => apply_metadata_table(
                         entries.view_of(),
-                        "[package.metadata.dxn_i18n]",
                         "package.metadata.dxn_i18n",
                         file_label,
+                        false,
                         mut out,
                     )?
                     _ => fail CheckError.new("`[package.metadata.dxn_i18n]` in $file_label is not a table")
+                }
+                let warn: Diagnostic = Diagnostic {
+                    severity: .Warning
+                    code: "bi18n/deprecated-config"
+                    file: .Some(file_label.clone())
+                    locale: .None
+                    key: .None
+                    message: "`[package.metadata.dxn_i18n]` in $file_label is deprecated; migrate to tinto.json \"i18n\" or bi18n.json/bi18n.toml"
+                }
+                return LoadedSettings {
+                    settings: resolved
+                    source: .CargoDxnI18nLegacy
+                    warnings: [warn]
                 }
             }
         }
     }
     if doc.get("bi18n") is .Some(bcfg) {
-        return match bcfg {
+        let resolved: Settings = match bcfg {
             .Table { entries } => apply_metadata_table(
                 entries.view_of(),
-                "[bi18n]",
                 "bi18n",
                 file_label,
+                true,
                 mut out,
             )?
             _ => fail CheckError.new("`[bi18n]` in $file_label is not a table")
         }
+        return LoadedSettings {
+            settings: resolved
+            source: default_source
+            warnings: []
+        }
     }
-    out
+    LoadedSettings {
+        settings: out
+        source: default_source
+        warnings: []
+    }
 }
 
 priv fn read_utf8_file(path: str, label: str) -> str needs { std.sys.Fs } fails { CheckError } {
@@ -243,22 +418,50 @@ priv fn read_utf8_file(path: str, label: str) -> str needs { std.sys.Fs } fails 
     }
 }
 
-/// Loads `[package.metadata.dxn_i18n]` (or `[bi18n]`) from `Cargo.toml` (or `bi18n.toml`)
-/// inside `manifest_dir`, overriding `defaults`.
-pub fn load_settings(manifest_dir: str, defaults: Settings) -> Settings needs { std.sys.Fs } fails { CheckError } {
+/// Loads i18n settings from `manifest_dir` with discovery precedence:
+/// `tinto.json` > `bi18n.json` > `bi18n.toml` > `Cargo.toml`.
+pub fn load_settings_with_info(manifest_dir: str, defaults: Settings) -> LoadedSettings needs { std.sys.Fs } fails { CheckError } {
+    let tinto_path: str = join_posix(manifest_dir, "tinto.json")
+    let has_tinto: bool = std.sys.Fs.exists(tinto_path) catch { std.sys.IoError { .. } => false }
+    if has_tinto {
+        let text: str = read_utf8_file(tinto_path, tinto_path)?
+        let resolved: Settings = parse_tinto_settings(text, defaults)?
+        return LoadedSettings {
+            settings: resolved
+            source: .TintoJson
+            warnings: []
+        }
+    }
+    let bi18n_json_path: str = join_posix(manifest_dir, "bi18n.json")
+    let has_bi18n_json: bool = std.sys.Fs.exists(bi18n_json_path) catch { std.sys.IoError { .. } => false }
+    if has_bi18n_json {
+        let text: str = read_utf8_file(bi18n_json_path, bi18n_json_path)?
+        let resolved: Settings = parse_bi18n_json_settings(text, defaults)?
+        return LoadedSettings {
+            settings: resolved
+            source: .Bi18nJson
+            warnings: []
+        }
+    }
+    let bi18n_toml_path: str = join_posix(manifest_dir, "bi18n.toml")
+    let has_bi18n_toml: bool = std.sys.Fs.exists(bi18n_toml_path) catch { std.sys.IoError { .. } => false }
+    if has_bi18n_toml {
+        let text: str = read_utf8_file(bi18n_toml_path, bi18n_toml_path)?
+        return read_settings_from_toml_with_info(text, "bi18n.toml", .Bi18nToml, defaults)?
+    }
     let cargo_path: str = join_posix(manifest_dir, "Cargo.toml")
     let has_cargo: bool = std.sys.Fs.exists(cargo_path) catch { std.sys.IoError { .. } => false }
     if has_cargo {
         let text: str = read_utf8_file(cargo_path, cargo_path)?
-        return read_settings_from_toml(text, "Cargo.toml", defaults)?
+        return read_settings_from_toml_with_info(text, "Cargo.toml", .CargoBi18n, defaults)?
     }
-    let bi18n_path: str = join_posix(manifest_dir, "bi18n.toml")
-    let has_bi18n: bool = std.sys.Fs.exists(bi18n_path) catch { std.sys.IoError { .. } => false }
-    if has_bi18n {
-        let text: str = read_utf8_file(bi18n_path, bi18n_path)?
-        return read_settings_from_toml(text, "bi18n.toml", defaults)?
-    }
-    fail CheckError.new("cannot read `$cargo_path`: file not found")
+    fail CheckError.new("cannot read `$tinto_path`, `$bi18n_json_path`, `$bi18n_toml_path`, or `$cargo_path`: file not found")
+}
+
+/// Loads i18n settings from `tinto.json`, `bi18n.json`, `bi18n.toml`, or `Cargo.toml`
+/// inside `manifest_dir`, overriding `defaults`.
+pub fn load_settings(manifest_dir: str, defaults: Settings) -> Settings needs { std.sys.Fs } fails { CheckError } {
+    load_settings_with_info(manifest_dir, defaults)?.settings
 }
 
 priv struct Resource {
@@ -462,11 +665,105 @@ pub fn infer_param_types(msg: bi18n.Message) -> Vec<ParamInfo> {
     out
 }
 
-priv fn walk_json_entries(
+priv struct InMemoryResource {
+    pub path: str
+    pub shown: str
+    pub locale: str
+    pub ns: Option<str>
+    pub text: str
+}
+
+priv fn normalize_rel_path(raw: str) -> str {
+    let replaced: str = raw.replace("\\", "/")
+    let start: u64 = 0u64
+    let n: u64 = replaced.len()
+    while start + 1u64 < n && replaced.byte(start) == '.' && replaced.byte(start + 1u64) == '/' {
+        start += 2u64
+    }
+    let end: u64 = n
+    while end > start && replaced.byte(end - 1u64) == '/' {
+        end -= 1u64
+    }
+    let trimmed: str = replaced[start..end].clone()
+    if trimmed == "." {
+        return ""
+    }
+    trimmed
+}
+
+priv fn match_in_memory_path(norm_dir: str, norm_key: str) -> Option<(str, Option<str>)> {
+    if norm_key.is_empty() {
+        return .None
+    }
+    let matched_prefix: bool = false
+    let rel: str = norm_key.clone()
+    if !norm_dir.is_empty() {
+        let prefix: str = "$norm_dir/"
+        if norm_key.starts_with(prefix) {
+            matched_prefix = true
+            rel = norm_key[prefix.len()..].clone()
+        }
+    }
+    if !matched_prefix && (norm_key == "tinto.json" || norm_key == "bi18n.json") {
+        return .None
+    }
+    let parts: Vec<str> = rel.split("/")
+    if parts.len() == 1u64 {
+        let fname: str = parts[0u64]
+        if strip_json_ext(fname) is .Some(locale) {
+            return .Some((locale, .None))
+        }
+        return .None
+    }
+    if parts.len() == 2u64 {
+        let dir_seg: str = parts[0u64]
+        let fname: str = parts[1u64]
+        if !dir_seg.is_empty() {
+            if strip_json_ext(fname) is .Some(ns) {
+                return .Some((dir_seg.clone(), .Some(ns)))
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn collect_in_memory_resources(settings: Settings, files: Map<str, str>) -> Vec<InMemoryResource> {
+    let norm_dir: str = normalize_rel_path(settings.messages)
+    let out: Vec<InMemoryResource> = []
+    for raw_key in files.keys_view() {
+        let norm_key: str = normalize_rel_path(raw_key)
+        if match_in_memory_path(norm_dir, norm_key) is .Some(pair) {
+            let text: str = files.lookup(raw_key) ?? ""
+            out.push(InMemoryResource {
+                path: norm_key.clone()
+                shown: norm_key
+                locale: pair.0.clone()
+                ns: pair.1.clone()
+                text: text
+            })
+        }
+    }
+    out.sort_by { a, b =>
+        if a.shown < b.shown {
+            .Less
+        } else if a.shown > b.shown {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    out
+}
+
+priv fn walk_json_entries_into(
     id: str,
     mut cur: std.json.Cursor,
     file_shown: str,
+    locale: str,
     mut messages: Map<str, Entry>,
+    mut diagnostics: Vec<Diagnostic>,
+    collect_diags: bool,
 ) fails { std.json.Bad } {
     let kind: std.json.Kind = cur.kind()?
     match kind {
@@ -476,7 +773,7 @@ priv fn walk_json_entries(
                 let key: str = field.key_str()?
                 let child_id: str = if id.is_empty() { key } else { "$id.$key" }
                 let child_cur: std.json.Cursor = field.value
-                walk_json_entries(child_id, mut child_cur, file_shown, mut messages)?
+                walk_json_entries_into(child_id, mut child_cur, file_shown, locale, mut messages, mut diagnostics, collect_diags)?
             }
         }
         .Str => {
@@ -488,10 +785,23 @@ priv fn walk_json_entries(
                         arguments: .Ok(msg.arguments())
                         param_types: infer_param_types(msg)
                     }
-                    .Err(pe) => Entry {
-                        file: file_shown.clone()
-                        arguments: .Err("does not parse: ${pe.to_str()}")
-                        param_types: []
+                    .Err(pe) => {
+                        let detail: str = pe.to_str()
+                        if collect_diags {
+                            diagnostics.push(Diagnostic {
+                                severity: .Error
+                                code: "bi18n/invalid-mf2"
+                                file: .Some(file_shown.clone())
+                                locale: .Some(locale.clone())
+                                key: .Some(id.clone())
+                                message: "message `$id` in `$file_shown` does not parse: $detail"
+                            })
+                        }
+                        Entry {
+                            file: file_shown.clone()
+                            arguments: .Err("does not parse: $detail")
+                            param_types: []
+                        }
                     }
                 }
             }
@@ -499,6 +809,16 @@ priv fn walk_json_entries(
         }
         _ => {
             cur.skip_value()?
+            if collect_diags {
+                diagnostics.push(Diagnostic {
+                    severity: .Error
+                    code: "bi18n/not-text"
+                    file: .Some(file_shown.clone())
+                    locale: .Some(locale.clone())
+                    key: .Some(id.clone())
+                    message: "message `$id` in `$file_shown` is not text"
+                })
+            }
             messages.insert(
                 id.clone(),
                 Entry {
@@ -511,6 +831,77 @@ priv fn walk_json_entries(
     }
 }
 
+priv fn validate_json_object_root(raw: [u8], shown: str) fails { CheckError } {
+    let validator: std.json.Cursor = std.json.Cursor.new(raw)
+    let root_kind: std.json.Kind = match (try validator.kind()) {
+        .Ok(k) => k
+        .Err(bad) => fail CheckError.new("`$shown` is not a JSON object of messages: ${bad.format()}")
+    }
+    if root_kind != .Object {
+        fail CheckError.new("`$shown` is not a JSON object of messages")
+    }
+    match (try validator.skip_value()) {
+        .Ok(_) => ()
+        .Err(bad) => fail CheckError.new("`$shown` is not a JSON object of messages: ${bad.format()}")
+    }
+    if !validator.at_end() {
+        fail CheckError.new("`$shown` is not a JSON object of messages: trailing content")
+    }
+}
+
+priv fn ingest_json_resource(
+    shown: str,
+    text: str,
+    prefix: str,
+    mut entries: Map<str, Entry>,
+) fails { CheckError } {
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let raw: [u8] = bytes.view_of()
+    validate_json_object_root(raw, shown)?
+    let cursor: std.json.Cursor = std.json.Cursor.new(raw)
+    let ignored: Vec<Diagnostic> = []
+    match (try walk_json_entries_into(prefix, mut cursor, shown, "", mut entries, mut ignored, false)) {
+        .Ok(_) => ()
+        .Err(bad) => fail CheckError.new("`$shown` is not a JSON object of messages: ${bad.format()}")
+    }
+}
+
+priv fn ingest_json_resource_with_diags(
+    res: InMemoryResource,
+    prefix: str,
+    mut entries: Map<str, Entry>,
+    mut diagnostics: Vec<Diagnostic>,
+) fails { CheckError } {
+    let bytes: Vec<u8> = std.bytes.of_str(res.text)
+    let raw: [u8] = bytes.view_of()
+    validate_json_object_root(raw, res.shown)?
+    let cursor: std.json.Cursor = std.json.Cursor.new(raw)
+    match (try walk_json_entries_into(prefix, mut cursor, res.shown, res.locale, mut entries, mut diagnostics, true)) {
+        .Ok(_) => ()
+        .Err(bad) => fail CheckError.new("`${res.shown}` is not a JSON object of messages: ${bad.format()}")
+    }
+}
+
+/// Loads all locale JSON resources matching `settings` from an in-memory file map (pure, zero `needs`).
+pub fn load_catalog_in_memory(settings: Settings, files: Map<str, str>) -> Catalog fails { CheckError } {
+    let resources: Vec<InMemoryResource> = collect_in_memory_resources(settings, files)
+    let loaded_files: Vec<str> = []
+    let locales: Map<str, Map<str, Entry>> = Map.new<str, Map<str, Entry>>()
+
+    for res in resources {
+        let prefix: str = match res.ns {
+            .Some(ns) if settings.default_namespace != .Some(ns.clone()) => ns
+            _ => ""
+        }
+        let entries: Map<str, Entry> = locales.remove(res.locale) ?? Map.new<str, Entry>()
+        ingest_json_resource(res.shown, res.text, prefix, mut entries)?
+        locales.insert(res.locale.clone(), entries)
+        loaded_files.push(res.path.clone())
+    }
+
+    Catalog { files: loaded_files, locales: locales }
+}
+
 /// Loads all locale JSON resources described by `settings` inside `manifest_dir`.
 pub fn load_catalog(manifest_dir: str, settings: Settings) -> Catalog needs { std.sys.Fs } fails { CheckError } {
     let dir: str = join_posix(manifest_dir, settings.messages)
@@ -520,35 +911,12 @@ pub fn load_catalog(manifest_dir: str, settings: Settings) -> Catalog needs { st
 
     for res in resources {
         let text: str = read_utf8_file(res.path, res.shown)?
-        let bytes: Vec<u8> = std.bytes.of_str(text)
-        let raw: [u8] = bytes.view_of()
-
-        let validator: std.json.Cursor = std.json.Cursor.new(raw)
-        let root_kind: std.json.Kind = match (try validator.kind()) {
-            .Ok(k) => k
-            .Err(bad) => fail CheckError.new("`${res.shown}` is not a JSON object of messages: ${bad.format()}")
-        }
-        if root_kind != .Object {
-            fail CheckError.new("`${res.shown}` is not a JSON object of messages")
-        }
-        match (try validator.skip_value()) {
-            .Ok(_) => ()
-            .Err(bad) => fail CheckError.new("`${res.shown}` is not a JSON object of messages: ${bad.format()}")
-        }
-        if !validator.at_end() {
-            fail CheckError.new("`${res.shown}` is not a JSON object of messages: trailing content")
-        }
-
         let prefix: str = match res.ns {
             .Some(ns) if settings.default_namespace != .Some(ns.clone()) => ns
             _ => ""
         }
         let entries: Map<str, Entry> = locales.remove(res.locale) ?? Map.new<str, Entry>()
-        let cursor: std.json.Cursor = std.json.Cursor.new(raw)
-        match (try walk_json_entries(prefix, mut cursor, res.shown, mut entries)) {
-            .Ok(_) => ()
-            .Err(bad) => fail CheckError.new("`${res.shown}` is not a JSON object of messages: ${bad.format()}")
-        }
+        ingest_json_resource(res.shown, text, prefix, mut entries)?
         locales.insert(res.locale.clone(), entries)
         files.push(res.path.clone())
     }
