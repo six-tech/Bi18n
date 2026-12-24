@@ -57,6 +57,36 @@ impl std.Show for LoadError {
     }
 }
 
+/// Sorted key-level diff produced by replacing or merging a locale bundle.
+@derive(Eq)
+pub struct ReloadDiff {
+    /// Message ids newly added to the locale bundle, sorted ascending.
+    pub added: Vec<str>
+    /// Message ids whose compiled message changed, sorted ascending.
+    pub changed: Vec<str>
+    /// Message ids removed from the locale bundle, sorted ascending.
+    pub removed: Vec<str>
+}
+
+/// Returns an empty `ReloadDiff`.
+pub fn ReloadDiff.empty() -> ReloadDiff {
+    ReloadDiff {
+        added: []
+        changed: []
+        removed: []
+    }
+}
+
+/// Whether `d` recorded no added, changed, or removed message ids.
+pub fn ReloadDiff.is_empty(d: ReloadDiff) -> bool {
+    d.added.is_empty() && d.changed.is_empty() && d.removed.is_empty()
+}
+
+/// Returns the total number of added, changed, and removed message ids in `d`.
+pub fn ReloadDiff.total_changes(d: ReloadDiff) -> u64 {
+    d.added.len() + d.changed.len() + d.removed.len()
+}
+
 /// One locale's compiled messages indexed by dotted message id.
 @derive(Eq)
 pub struct Bundle {
@@ -187,9 +217,105 @@ pub fn Bundle.is_empty(b: Bundle) -> bool {
     b.messages.is_empty()
 }
 
+/// Returns a bundle with every message id prefixed by `"$prefix."` without re-parsing MF2 AST.
+/// Returns `b` unchanged when `prefix` is empty.
+pub fn Bundle.with_prefix(move b: Bundle, prefix: str) -> Bundle {
+    if prefix.is_empty() {
+        return b
+    }
+    let Bundle { locale, messages } = b
+    let prefixed: Map<str, Message> = Map.new<str, Message>()
+    for entry in move messages.into_entries() {
+        let (k, v) = entry
+        prefixed.insert("$prefix.$k", move v)
+    }
+    Bundle {
+        locale: locale
+        messages: prefixed
+    }
+}
+
+/// Computes the deterministic sorted diff from `old` to `new` without cloning `Message` values.
+pub fn Bundle.diff(old: Bundle, new: Bundle) -> ReloadDiff {
+    let added: Vec<str> = []
+    let changed: Vec<str> = []
+    let removed: Vec<str> = []
+
+    new.messages.for_each { k, new_msg =>
+        match old.messages.get_view(k) {
+            .None => added.push(k.clone())
+            .Some(old_msg) => {
+                if old_msg != new_msg {
+                    changed.push(k.clone())
+                }
+            }
+        }
+    }
+
+    let old_keys: [str] = old.messages.keys_view()
+    for k in old_keys {
+        if !new.messages.contains(k) {
+            removed.push(k.clone())
+        }
+    }
+
+    added.sort()
+    changed.sort()
+    removed.sort()
+    ReloadDiff {
+        added: added
+        changed: changed
+        removed: removed
+    }
+}
+
+@derive(Copy, Eq)
+priv enum MergeDisposition {
+    Add
+    Unchanged
+    Change
+}
+
+/// Merges `overlay`'s messages into `b`, overwriting colliding ids, and returns the sorted diff.
+/// Keys whose message equals the existing entry in `b` are not reported as changed.
+pub fn Bundle.merge_diff(mut b: Bundle, move overlay: Bundle) -> ReloadDiff {
+    let added: Vec<str> = []
+    let changed: Vec<str> = []
+    let Bundle { messages, .. } = overlay
+
+    for entry in move messages.into_entries() {
+        let (k, v) = entry
+        let disp: MergeDisposition = match b.messages.get_view(k) {
+            .None => .Add
+            .Some(prev) => if prev == v { .Unchanged } else { .Change }
+        }
+        match disp {
+            .Add => {
+                added.push(k.clone())
+                b.messages.insert(move k, move v)
+            }
+            .Change => {
+                changed.push(k.clone())
+                b.messages.insert(move k, move v)
+            }
+            .Unchanged => ()
+        }
+    }
+
+    added.sort()
+    changed.sort()
+    ReloadDiff {
+        added: added
+        changed: changed
+        removed: []
+    }
+}
+
 /// Merges `other`'s messages into `b`, overwriting any colliding ids.
 pub fn Bundle.merge(mut b: Bundle, move other: Bundle) {
-    other.messages.for_each { k, v =>
-        b.messages.insert(k.clone(), v.clone())
+    let Bundle { messages, .. } = other
+    for entry in move messages.into_entries() {
+        let (k, v) = entry
+        b.messages.insert(move k, move v)
     }
 }
