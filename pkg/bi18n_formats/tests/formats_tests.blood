@@ -1,0 +1,462 @@
+namespace bi18n_formats
+
+priv fn en_bundle() -> bi18n.Bundle fails { bintl.IntlError } {
+    bi18n.Bundle.new(bintl.parse_locale("en")?)
+}
+
+priv fn assert_migrated_parses_and_formats(
+    input: str,
+    want_mf2: str,
+    args: bi18n.Args,
+    want_rendered: str,
+) needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, bi18n.ParseError } {
+    let converted: str = convert_rust_i18n_placeholders(input)
+    assert converted == want_mf2
+    // Idempotence: a second conversion must produce the exact same MF2 string.
+    assert convert_rust_i18n_placeholders(converted) == converted
+    let msg: bi18n.Message = bi18n.Message.parse(converted)?
+    let rendered: str = msg.format(bintl.parse_locale("en")?, args)
+    assert rendered == want_rendered
+}
+
+// --- REQ-09: YAML 1.2.2 strict text-only loader ---
+
+test "yaml_nested_mappings_prefix_and_styles" {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        let b: bi18n.Bundle = en_bundle()?
+        let doc: str = r#"
+_version: 1
+greeting: Hello, {$name}!
+nav:
+  home: "Home"
+  quoted_bool: "true"
+  quoted_num: '42'
+  quoted_null: "null"
+  empty_str: ""
+  _version: "nested-kept"
+multiline: |
+  Line one
+  Line two
+folded: >
+  Hello
+  world
+utf8: "Café 日本語 🚀"
+"#
+        add_yaml(mut b, doc)?
+        assert !b.contains("_version")
+        assert b.contains("greeting")
+        assert b.contains("nav.home")
+        assert b.contains("nav.quoted_bool")
+        assert b.contains("nav.quoted_num")
+        assert b.contains("nav.quoted_null")
+        assert b.contains("nav.empty_str")
+        assert b.contains("nav._version")
+        assert b.contains("multiline")
+        assert b.contains("folded")
+        assert b.contains("utf8")
+        assert b.len() == 10u64
+
+        let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
+        tr.add_bundle(b)
+        assert tr.format("greeting", bi18n.Args.new().with_str("name", "Tinto")) == "Hello, Tinto!"
+        assert tr.format("nav.quoted_bool", bi18n.Args.new()) == "true"
+        assert tr.format("nav.quoted_num", bi18n.Args.new()) == "42"
+        assert tr.format("nav.quoted_null", bi18n.Args.new()) == "null"
+        assert tr.format("nav.empty_str", bi18n.Args.new()) == ""
+        assert tr.format("nav._version", bi18n.Args.new()) == "nested-kept"
+        assert tr.format("utf8", bi18n.Args.new()) == "Café 日本語 🚀"
+
+        let prefixed: bi18n.Bundle = en_bundle()?
+        add_yaml_with_prefix(mut prefixed, "tinto.editor", "_version: 1\ntitle: Editor\nmenu:\n  save: Save\n")?
+        assert !prefixed.contains("_version")
+        assert !prefixed.contains("tinto.editor._version")
+        assert prefixed.contains("tinto.editor.title")
+        assert prefixed.contains("tinto.editor.menu.save")
+        assert prefixed.len() == 2u64
+    }
+}
+
+test "yaml_rejects_non_text_scalars_and_sequences_keeping_valid_siblings" {
+    provide { bi18n.IdentityNormalizer } {
+        let b: bi18n.Bundle = en_bundle()?
+        let doc: str = r#"
+ok: "Valid message"
+bad_null: null
+bad_tilde: ~
+bad_empty:
+bad_bool_t: true
+bad_bool_f: False
+bad_int: 42
+bad_neg: -7
+bad_hex: 0x10
+bad_float: 3.14
+bad_inf: .inf
+bad_nan: .nan
+bad_seq:
+  - one
+  - two
+bad_mf2: "{$unclosed"
+nested:
+  good: "Still kept"
+  bad_inner: 99
+"#
+        let err: FormatLoadError = match (try add_yaml(mut b, doc)) {
+            .Err(e) => e
+            .Ok(_) => {
+                assert false
+                .Yaml("unreachable")
+            }
+        }
+        let .Messages(failures) = err else {
+            assert false
+            return ()
+        }
+        assert b.contains("ok")
+        assert b.contains("nested.good")
+        assert b.len() == 2u64
+
+        failures.sort_by { a, b_item => a.0.cmp(b_item.0) }
+        assert failures.len() == 14u64
+        assert failures[0u64] == ("bad_bool_f", .NotText)
+        assert failures[1u64] == ("bad_bool_t", .NotText)
+        assert failures[2u64] == ("bad_empty", .NotText)
+        assert failures[3u64] == ("bad_float", .NotText)
+        assert failures[4u64] == ("bad_hex", .NotText)
+        assert failures[5u64] == ("bad_inf", .NotText)
+        assert failures[6u64] == ("bad_int", .NotText)
+        assert failures[7u64].0 == "bad_mf2"
+        assert failures[7u64].1 is .Parse(_)
+        assert failures[8u64] == ("bad_nan", .NotText)
+        assert failures[9u64] == ("bad_neg", .NotText)
+        assert failures[10u64] == ("bad_null", .NotText)
+        assert failures[11u64] == ("bad_seq", .NotText)
+        assert failures[12u64] == ("bad_tilde", .NotText)
+        assert failures[13u64] == ("nested.bad_inner", .NotText)
+    }
+}
+
+test "yaml_aliases_duplicates_empty_and_root_errors" {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        // Empty and comment-only documents succeed cleanly.
+        let empty_b: bi18n.Bundle = en_bundle()?
+        add_yaml(mut empty_b, "")?
+        add_yaml(mut empty_b, "# comment only\n   \n")?
+        assert empty_b.is_empty()
+
+        // Valid scalar and mapping aliases expand cleanly.
+        let alias_b: bi18n.Bundle = en_bundle()?
+        let alias_doc: str = r#"
+base: &greet "Hello!"
+copy: *greet
+shared: &btns
+  ok: "OK"
+  cancel: "Cancel"
+dialog: *btns
+"#
+        add_yaml(mut alias_b, alias_doc)?
+        let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
+        tr.add_bundle(alias_b)
+        assert tr.format("base", bi18n.Args.new()) == "Hello!"
+        assert tr.format("copy", bi18n.Args.new()) == "Hello!"
+        assert tr.format("dialog.ok", bi18n.Args.new()) == "OK"
+        assert tr.format("dialog.cancel", bi18n.Args.new()) == "Cancel"
+
+        // Duplicate keys are rejected.
+        let dup_b: bi18n.Bundle = en_bundle()?
+        assert (try add_yaml(mut dup_b, "a: \"one\"\na: \"two\"\n")) is .Err(.Yaml(_))
+
+        // Unresolved alias is rejected.
+        let unres_b: bi18n.Bundle = en_bundle()?
+        assert (try add_yaml(mut unres_b, "a: *missing\n")) is .Err(.Yaml(_))
+
+        // Cyclic alias is rejected cleanly without stack overflow.
+        let cyc_b: bi18n.Bundle = en_bundle()?
+        assert (try add_yaml(mut cyc_b, "a: &self\n  b: *self\n")) is .Err(.Yaml(_))
+
+        // Non-mapping roots are rejected with exact message.
+        let seq_b: bi18n.Bundle = en_bundle()?
+        assert (try add_yaml(mut seq_b, "- one\n- two\n")) is .Err(.Yaml(msg)) && msg == "a resource is a YAML mapping"
+        let scalar_b: bi18n.Bundle = en_bundle()?
+        assert (try add_yaml(mut scalar_b, "\"just a string\"\n")) is .Err(.Yaml(msg)) && msg == "a resource is a YAML mapping"
+
+        // Non-scalar YAML mapping keys and invalid YAML syntax are rejected.
+        let non_scalar_key_b: bi18n.Bundle = en_bundle()?
+        assert (try add_yaml(mut non_scalar_key_b, "[a, b]: \"bad\"\n")) is .Err(.Yaml(_))
+        let bad_b: bi18n.Bundle = en_bundle()?
+        assert (try add_yaml(mut bad_b, "a: [unclosed\n")) is .Err(.Yaml(_))
+    }
+}
+
+// --- REQ-10: TOML strict text-only loader ---
+
+test "toml_tables_dotted_quoted_inline_prefix_and_version_skip" {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        let b: bi18n.Bundle = en_bundle()?
+        let doc: str = r#"
+_version = 1
+title = "Hello, {$name}!"
+dotted.key = "Dotted"
+"quoted.key" = "Quoted"
+inline = { ok = "OK", cancel = "Cancel" }
+
+[nav.menu]
+file = "File"
+_version = "kept-in-table"
+"#
+        add_toml(mut b, doc)?
+        assert !b.contains("_version")
+        assert b.contains("title")
+        assert b.contains("dotted.key")
+        assert b.contains("quoted.key")
+        assert b.contains("inline.ok")
+        assert b.contains("inline.cancel")
+        assert b.contains("nav.menu.file")
+        assert b.contains("nav.menu._version")
+        assert b.len() == 7u64
+
+        let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
+        tr.add_bundle(b)
+        assert tr.format("title", bi18n.Args.new().with_str("name", "World")) == "Hello, World!"
+        assert tr.format("inline.ok", bi18n.Args.new()) == "OK"
+        assert tr.format("nav.menu._version", bi18n.Args.new()) == "kept-in-table"
+
+        let prefixed: bi18n.Bundle = en_bundle()?
+        add_toml_with_prefix(mut prefixed, "tinto.grid", "_version = \"1\"\n[header]\nsort = \"Sort\"\n")?
+        assert !prefixed.contains("_version")
+        assert !prefixed.contains("tinto.grid._version")
+        assert prefixed.contains("tinto.grid.header.sort")
+        assert prefixed.len() == 1u64
+
+        // Empty TOML succeeds cleanly.
+        let empty_b: bi18n.Bundle = en_bundle()?
+        add_toml(mut empty_b, "# comment\n")?
+        assert empty_b.is_empty()
+    }
+}
+
+test "toml_rejects_non_text_types_and_bad_syntax_keeping_valid_siblings" {
+    provide { bi18n.IdentityNormalizer } {
+        let b: bi18n.Bundle = en_bundle()?
+        let doc: str = r#"
+ok = "Good"
+bad_int = 42
+bad_float = 3.14
+bad_bool = true
+bad_dt = 2026-12-24T10:00:00Z
+bad_arr = ["a", "b"]
+bad_mf2 = "{$broken"
+
+[sub]
+kept = "Kept"
+bad_nested = false
+"#
+        let err: FormatLoadError = match (try add_toml(mut b, doc)) {
+            .Err(e) => e
+            .Ok(_) => {
+                assert false
+                .Toml("unreachable")
+            }
+        }
+        let .Messages(failures) = err else {
+            assert false
+            return ()
+        }
+        assert b.contains("ok")
+        assert b.contains("sub.kept")
+        assert b.len() == 2u64
+
+        failures.sort_by { a, b_item => a.0.cmp(b_item.0) }
+        assert failures.len() == 7u64
+        assert failures[0u64] == ("bad_arr", .NotText)
+        assert failures[1u64] == ("bad_bool", .NotText)
+        assert failures[2u64] == ("bad_dt", .NotText)
+        assert failures[3u64] == ("bad_float", .NotText)
+        assert failures[4u64] == ("bad_int", .NotText)
+        assert failures[5u64].0 == "bad_mf2"
+        assert failures[5u64].1 is .Parse(_)
+        assert failures[6u64] == ("sub.bad_nested", .NotText)
+
+        let bad_b: bi18n.Bundle = en_bundle()?
+        assert (try add_toml(mut bad_b, "key = [unclosed")) is .Err(.Toml(_))
+    }
+}
+
+test "format_load_error_show_and_to_str" {
+    let e_yaml: FormatLoadError = .Yaml("bad yaml")
+    assert e_yaml.to_str() == "not a YAML message resource: bad yaml"
+    assert std.text.show(e_yaml) == "not a YAML message resource: bad yaml"
+
+    let e_toml: FormatLoadError = .Toml("bad toml")
+    assert e_toml.to_str() == "not a TOML message resource: bad toml"
+    assert std.text.show(e_toml) == "not a TOML message resource: bad toml"
+
+    let e_msgs: FormatLoadError = .Messages([("k", .NotText)])
+    assert e_msgs.to_str() == "messages left out: `k` (not text);"
+    assert std.text.show(e_msgs) == "messages left out: `k` (not text);"
+}
+
+// --- REQ-11: rust-i18n placeholder migration ---
+
+test "migrate_fast_path_utf8_and_basic_placeholders" {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        assert_migrated_parses_and_formats("", "", bi18n.Args.new(), "")?
+        assert_migrated_parses_and_formats(
+            "Plain UTF-8: Café 日本語 🚀",
+            "Plain UTF-8: Café 日本語 🚀",
+            bi18n.Args.new(),
+            "Plain UTF-8: Café 日本語 🚀",
+        )?
+        assert_migrated_parses_and_formats(
+            r"Hello, %{name}!",
+            r"Hello, {$name}!",
+            bi18n.Args.new().with_str("name", "Ada"),
+            "Hello, Ada!",
+        )?
+        assert_migrated_parses_and_formats(
+            r"%{user_name}: %{item.count-1} cafés",
+            r"{$user_name}: {$item.count-1} cafés",
+            bi18n.Args.new().with_str("user_name", "René").with_str("item.count-1", "3"),
+            "René: 3 cafés",
+        )?
+        // Already converted `{$var}` is preserved idempotently.
+        assert_migrated_parses_and_formats(
+            r"Hi {$name}, welcome to %{place}!",
+            r"Hi {$name}, welcome to {$place}!",
+            bi18n.Args.new().with_str("name", "Ana").with_str("place", "Tinto"),
+            "Hi Ana, welcome to Tinto!",
+        )?
+    }
+}
+
+test "migrate_escapes_braces_backslashes_and_invalid_placeholders" {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        // Escaped `%%{var}` and `\%{var}` become `%\{var\}` -> render literal `%{var}`.
+        assert_migrated_parses_and_formats(
+            r"Literal %%{var} and \%{other}!",
+            r"Literal %\{var\} and %\{other\}!",
+            bi18n.Args.new(),
+            r"Literal %{var} and %{other}!",
+        )?
+        // Already-escaped `\{`, `\}`, `\\` are not double-escaped.
+        assert_migrated_parses_and_formats(
+            r"Keep \{a\} and \\ path",
+            r"Keep \{a\} and \\ path",
+            bi18n.Args.new(),
+            r"Keep {a} and \ path",
+        )?
+        // Unescaped literal `{`, `}`, `\` are escaped cleanly.
+        assert_migrated_parses_and_formats(
+            r"JSON {k: v} and C:\new\dir\",
+            r"JSON \{k: v\} and C:\\new\\dir\\",
+            bi18n.Args.new(),
+            r"JSON {k: v} and C:\new\dir\",
+        )?
+        // Standalone `%` and `%%` stay untouched.
+        assert_migrated_parses_and_formats(
+            "100% ready (%%done)",
+            "100% ready (%%done)",
+            bi18n.Args.new(),
+            "100% ready (%%done)",
+        )?
+        // Unclosed `%{foo`, empty `%{}`, and invalid `%{123}` / `%{a b}` parse cleanly as literal text.
+        assert_migrated_parses_and_formats(
+            r"%{unclosed",
+            r"%\{unclosed",
+            bi18n.Args.new(),
+            r"%{unclosed",
+        )?
+        assert_migrated_parses_and_formats(
+            r"%{} and %{123} and %{a b}",
+            r"%\{\} and %\{123\} and %\{a b\}",
+            bi18n.Args.new(),
+            r"%{} and %{123} and %{a b}",
+        )?
+        assert_migrated_parses_and_formats(
+            r"%{outer %{inner}}",
+            r"%\{outer {$inner}\}",
+            bi18n.Args.new().with_str("inner", "X"),
+            r"%{outer X}",
+        )?
+    }
+}
+
+test "migrate_preserves_mf2_complex_and_plural_templates" {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+        let plural_in: str = r#".input {$count :number}
+.match $count
+one {{You have %{count} item for %{user}}}
+*   {{You have %{count} items for %{user}}}"#
+        let plural_want: str = r#".input {$count :number}
+.match $count
+one {{You have {$count} item for {$user}}}
+*   {{You have {$count} items for {$user}}}"#
+        assert_migrated_parses_and_formats(
+            plural_in,
+            plural_want,
+            bi18n.Args.new().with_i64("count", 1i64).with_str("user", "Ana"),
+            "You have 1 item for Ana",
+        )?
+        assert_migrated_parses_and_formats(
+            plural_in,
+            plural_want,
+            bi18n.Args.new().with_i64("count", 5i64).with_str("user", "Ana"),
+            "You have 5 items for Ana",
+        )?
+
+        // `.local` + `.match` + existing `{$var}` + `%%{var}` + `\%{var}` + `\{ok\}` + edge `}}}`.
+        let local_in: str = r#".local $n = {$count :number}
+.match $n
+0 {{None (%%{count}, \%{user}, \{ok\}) %%{end}}}
+* {{{$count :number} of %{total} for %{user}}}"#
+        let local_want: str = r#".local $n = {$count :number}
+.match $n
+0 {{None (%\{count\}, %\{user\}, \{ok\}) %\{end\}}}
+* {{{$count :number} of {$total} for {$user}}}"#
+        assert_migrated_parses_and_formats(
+            local_in,
+            local_want,
+            bi18n.Args.new().with_i64("count", 0i64).with_str("total", "10").with_str("user", "Bo"),
+            r"None (%{count}, %{user}, {ok}) %{end}",
+        )?
+        assert_migrated_parses_and_formats(
+            local_in,
+            local_want,
+            bi18n.Args.new().with_i64("count", 3i64).with_str("total", "10").with_str("user", "Bo"),
+            "3 of 10 for Bo",
+        )?
+
+        // Unclosed `%{foo` right before `}}` does not corrupt the closing pattern delimiter.
+        let unclosed_in: str = r#".input {$k :string}
+.match $k
+* {{Prefix %{foo}}"#
+        let unclosed_want: str = r#".input {$k :string}
+.match $k
+* {{Prefix %\{foo}}"#
+        assert_migrated_parses_and_formats(
+            unclosed_in,
+            unclosed_want,
+            bi18n.Args.new().with_str("k", "x"),
+            r"Prefix %{foo",
+        )?
+
+        // Leading `.match ` detection preserves template structure and converts embedded `%{var}`.
+        let match_only_in: str = r#".match $k
+* {{Item %{name}}}"#
+        let match_only_want: str = r#".match $k
+* {{Item {$name}}}"#
+        assert convert_rust_i18n_placeholders(match_only_in) == match_only_want
+        assert convert_rust_i18n_placeholders(match_only_want) == match_only_want
+
+        // `.input` with a single quoted pattern.
+        let single_quoted_in: str = r#".input {$name :string}
+{{Hello, %{name}!}}"#
+        let single_quoted_want: str = r#".input {$name :string}
+{{Hello, {$name}!}}"#
+        assert_migrated_parses_and_formats(
+            single_quoted_in,
+            single_quoted_want,
+            bi18n.Args.new().with_str("name", "Tinto"),
+            "Hello, Tinto!",
+        )?
+    }
+}
