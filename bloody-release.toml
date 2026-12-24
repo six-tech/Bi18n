@@ -1,5 +1,5 @@
 # BloodyRelease configuration for Bi18n.
-# Keeps all 3 workspace members aligned on a single vX.Y.Z tag;
+# Keeps all 4 workspace members aligned on a single vX.Y.Z tag;
 # existing `.github/workflows/release.yml` publishes GitHub Releases.
 
 [workspace]
@@ -27,4 +27,8 @@ version_group = "bi18n"
 
 [[package]]
 name = "bi18n.check"
+version_group = "bi18n"
+
+[[package]]
+name = "bi18n.formats"
 version_group = "bi18n"

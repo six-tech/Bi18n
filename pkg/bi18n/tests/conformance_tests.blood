@@ -433,15 +433,16 @@ priv fn check_conformance_file(path: str) -> (u64, u64, Vec<str>) needs { std.sy
                 }
             }
             if props.exp_errors is .Some(exp_errs) {
-                exp_errs.sort()
+                let sorted_exp: Vec<str> = exp_errs.clone()
+                sorted_exp.sort()
                 got_errors.sort()
-                if got_errors != exp_errs {
+                if got_errors != sorted_exp {
                     if bad { detail.push_str("; ") }
                     bad = true
                     detail.push_str("errors=[")
                     detail.push_str(std.text.join(got_errors, ","))
                     detail.push_str("] expected=[")
-                    detail.push_str(std.text.join(exp_errs, ","))
+                    detail.push_str(std.text.join(sorted_exp, ","))
                     detail.push_str("]")
                 }
             }
