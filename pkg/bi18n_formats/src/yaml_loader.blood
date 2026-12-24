@@ -1,0 +1,127 @@
+namespace bi18n_formats
+
+const MAX_YAML_ALIAS_BUDGET: u64 = 1024u64
+const MAX_YAML_NESTING_DEPTH: u64 = 128u64
+
+/// Adds every message from a single-locale YAML 1.2.2 mapping resource (nested mappings flatten with `.`).
+/// Non-string YAML Core Schema scalars and sequences are recorded as `bi18n.MessageError.NotText`
+/// while valid sibling messages remain in `bundle`.
+pub fn add_yaml(mut bundle: bi18n.Bundle, yaml_src: str) -> () needs { bi18n.Normalizer } fails { FormatLoadError } {
+    add_yaml_with_prefix(mut bundle, "", yaml_src)?
+}
+
+/// Like `add_yaml`, placing all loaded ids under `prefix` (empty prefix leaves ids as-is).
+pub fn add_yaml_with_prefix(
+    mut bundle: bi18n.Bundle,
+    prefix: str,
+    yaml_src: str,
+) -> () needs { bi18n.Normalizer } fails { FormatLoadError } {
+    let opts: yaml.Options = yaml.Options {
+        allow_duplicate_keys: false
+        validate_aliases: true
+    }
+    let doc: yaml.Doc = match (try yaml.parse_with(yaml_src, opts)) {
+        .Ok(d) => d
+        .Err(err) => fail .Yaml(std.text.show(err))
+    }
+
+    let .Some(raw_root) = doc.root_id() else {
+        return ()
+    }
+
+    let budget: u64 = MAX_YAML_ALIAS_BUDGET
+    let .Some(root) = doc.resolve_with_budget(raw_root, mut budget) else {
+        fail .Yaml("unresolvable or cyclic YAML alias")
+    }
+    if doc.kind(root) != .Map {
+        fail .Yaml("a resource is a YAML mapping")
+    }
+
+    let failures: Vec<(str, bi18n.MessageError)> = []
+    walk_yaml_map(doc, root, prefix, 0u64, mut budget, mut bundle, mut failures)?
+    if !failures.is_empty() {
+        fail .Messages(failures)
+    }
+}
+
+priv fn walk_yaml_map(
+    doc: yaml.Doc,
+    map_id: yaml.NodeId,
+    prefix: str,
+    depth: u64,
+    mut budget: u64,
+    mut bundle: bi18n.Bundle,
+    mut failures: Vec<(str, bi18n.MessageError)>,
+) -> () needs { bi18n.Normalizer } fails { FormatLoadError } {
+    if depth > MAX_YAML_NESTING_DEPTH {
+        fail .Yaml("maximum YAML nesting depth exceeded")
+    }
+
+    let cur_opt: Option<yaml.NodeId> = doc.first_child(map_id)
+    loop {
+        let .Some(raw_key) = cur_opt else { break }
+        let .Some(raw_val) = doc.next_child(map_id, raw_key) else {
+            fail .Yaml("YAML mapping has an unpaired key node")
+        }
+        cur_opt = doc.next_child(map_id, raw_val)
+
+        let .Some(key_id) = doc.resolve_with_budget(raw_key, mut budget) else {
+            fail .Yaml("unresolvable or cyclic YAML alias in mapping key")
+        }
+        if doc.kind(key_id) != .Scalar {
+            fail .Yaml("YAML mapping key must be a scalar")
+        }
+        let .Some(key_str) = doc.as_str(key_id) else {
+            fail .Yaml("YAML mapping key is not valid UTF-8")
+        }
+
+        let .Some(val_id) = doc.resolve_with_budget(raw_val, mut budget) else {
+            fail .Yaml("unresolvable or cyclic YAML alias in mapping value")
+        }
+
+        // Skip legacy top-level `_version` metadata when scalar.
+        if depth == 0u64 && key_str == "_version" && doc.kind(val_id) == .Scalar {
+            continue
+        }
+
+        let child_id: str = if prefix.is_empty() {
+            key_str
+        } else {
+            "$prefix.$key_str"
+        }
+
+        match doc.kind(val_id) {
+            .Map => {
+                walk_yaml_map(doc, val_id, child_id, depth + 1u64, mut budget, mut bundle, mut failures)?
+            }
+            .Scalar => {
+                if is_non_text_yaml_scalar(doc, val_id) {
+                    failures.push((child_id, .NotText))
+                } else {
+                    let .Some(text) = doc.as_str(val_id) else {
+                        failures.push((child_id, .NotText))
+                        continue
+                    }
+                    match (try bundle.add(child_id, text)) {
+                        .Ok(_) => ()
+                        .Err(pe) => failures.push((child_id, .Parse(pe)))
+                    }
+                }
+            }
+            _ => {
+                failures.push((child_id, .NotText))
+            }
+        }
+    }
+}
+
+priv fn is_non_text_yaml_scalar(doc: yaml.Doc, id: yaml.NodeId) -> bool {
+    if doc.scalar_style(id) != .Plain {
+        return false
+    }
+    doc.is_null(id)
+        || doc.as_bool(id).is_some()
+        || doc.as_i64(id).is_some()
+        || doc.as_u64(id).is_some()
+        || doc.as_f64(id).is_some()
+}
