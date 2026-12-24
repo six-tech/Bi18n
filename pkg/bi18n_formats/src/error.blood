@@ -1,0 +1,38 @@
+namespace bi18n_formats
+
+/// Why a YAML or TOML message resource could not be loaded cleanly.
+@derive(Eq)
+pub enum FormatLoadError {
+    /// The input is invalid YAML, contains an invalid alias or key, or its root is not a YAML mapping.
+    Yaml(str)
+    /// The input is invalid TOML or its root is not a TOML table.
+    Toml(str)
+    /// Valid entries were added; these entries failed validation and were omitted.
+    Messages(Vec<(str, bi18n.MessageError)>)
+}
+
+/// Formats a `FormatLoadError` as human-readable text.
+pub fn FormatLoadError.to_str(err: FormatLoadError) -> str {
+    match err {
+        .Yaml(reason) => "not a YAML message resource: $reason"
+        .Toml(reason) => "not a TOML message resource: $reason"
+        .Messages(failures) => {
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            out.push_str("messages left out:")
+            for pair in failures {
+                out.push_str(" `")
+                out.push_str(pair.0)
+                out.push_str("` (")
+                out.push_str(pair.1.to_str())
+                out.push_str(");")
+            }
+            out.into_str() catch { std.Malformed { .. } => "messages left out" }
+        }
+    }
+}
+
+impl std.Show for FormatLoadError {
+    pub fn show(err: FormatLoadError, mut out: str) {
+        out.push(err.to_str())
+    }
+}

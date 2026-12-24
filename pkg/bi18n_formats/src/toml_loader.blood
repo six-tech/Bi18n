@@ -1,0 +1,73 @@
+namespace bi18n_formats
+
+/// Adds every message from a single-locale TOML table resource (nested tables flatten with `.`).
+/// Non-string TOML values (`.Int`, `.Float`, `.Bool`, `.DateTime`, `.Array`) are recorded as
+/// `bi18n.MessageError.NotText` while valid sibling messages remain in `bundle`.
+pub fn add_toml(mut bundle: bi18n.Bundle, toml_src: str) -> () needs { bi18n.Normalizer } fails { FormatLoadError } {
+    add_toml_with_prefix(mut bundle, "", toml_src)?
+}
+
+/// Like `add_toml`, placing all loaded ids under `prefix` (empty prefix leaves ids as-is).
+pub fn add_toml_with_prefix(
+    mut bundle: bi18n.Bundle,
+    prefix: str,
+    toml_src: str,
+) -> () needs { bi18n.Normalizer } fails { FormatLoadError } {
+    let root: toml.Value = match (try toml.parse(toml_src)) {
+        .Ok(v) => v
+        .Err(err) => fail .Toml(std.text.show(err))
+    }
+
+    let failures: Vec<(str, bi18n.MessageError)> = []
+    match root {
+        .Table { entries } => {
+            walk_toml_entries(entries, prefix, 0u64, mut bundle, mut failures)
+        }
+        _ => fail .Toml("a resource is a TOML table")
+    }
+    if !failures.is_empty() {
+        fail .Messages(failures)
+    }
+}
+
+priv fn walk_toml_entries(
+    entries: Vec<toml.Entry>,
+    prefix: str,
+    depth: u64,
+    mut bundle: bi18n.Bundle,
+    mut failures: Vec<(str, bi18n.MessageError)>,
+) needs { bi18n.Normalizer } {
+    for entry in entries {
+        if depth == 0u64 && entry.key == "_version" && is_toml_scalar(entry.value) {
+            continue
+        }
+
+        let child_id: str = if prefix.is_empty() {
+            entry.key.clone()
+        } else {
+            "$prefix.${entry.key}"
+        }
+
+        match entry.value {
+            .Table { entries: sub_entries } => {
+                walk_toml_entries(sub_entries, child_id, depth + 1u64, mut bundle, mut failures)
+            }
+            .Str { v } => {
+                match (try bundle.add(child_id, v)) {
+                    .Ok(_) => ()
+                    .Err(pe) => failures.push((child_id, .Parse(pe)))
+                }
+            }
+            .Int { .. } | .Float { .. } | .Bool { .. } | .DateTime { .. } | .Array { .. } => {
+                failures.push((child_id, .NotText))
+            }
+        }
+    }
+}
+
+priv fn is_toml_scalar(v: toml.Value) -> bool {
+    match v {
+        .Str { .. } | .Int { .. } | .Float { .. } | .Bool { .. } | .DateTime { .. } => true
+        .Array { .. } | .Table { .. } => false
+    }
+}

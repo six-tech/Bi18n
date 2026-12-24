@@ -1,0 +1,2 @@
+// Optional YAML/TOML catalog loaders and rust-i18n placeholder migration for bi18n.
+namespace bi18n_formats

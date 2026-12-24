@@ -1,0 +1,340 @@
+namespace bi18n
+
+priv fn make_reload_bundle(tag: str, json: str) -> Bundle needs { Normalizer } fails { bintl.IntlError, LoadError } {
+    let b: Bundle = Bundle.new(bintl.parse_locale(tag)?)
+    b.add_json(json)?
+    b
+}
+
+test "reload_diff_helpers_empty_and_counts" {
+    let empty: ReloadDiff = ReloadDiff.empty()
+    assert empty.is_empty()
+    assert empty.total_changes() == 0u64
+    assert empty == ReloadDiff { added: [], changed: [], removed: [] }
+
+    let non_empty: ReloadDiff = ReloadDiff {
+        added: ["a", "b"]
+        changed: ["c"]
+        removed: ["d", "e", "f"]
+    }
+    assert !non_empty.is_empty()
+    assert non_empty.total_changes() == 6u64
+}
+
+test "bundle_with_prefix_and_noop_empty_prefix" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let base: Bundle = make_reload_bundle(
+            "en",
+            r#"{"title": "Save", "btn": {"ok": "OK"}, "items": ".input {$n :number} .match $n one {{One item}} * {{{$n} items}}"}"#,
+        )?
+        let unchanged: Bundle = base.clone().with_prefix("")
+        assert unchanged == base
+
+        let prefixed: Bundle = base.with_prefix("tinto.components")
+        assert prefixed.len() == 3u64
+        assert !prefixed.contains("title")
+        assert prefixed.contains("tinto.components.title")
+        assert prefixed.contains("tinto.components.btn.ok")
+        assert prefixed.contains("tinto.components.items")
+
+        let tr: Translator = Translator.new(bintl.parse_locale("en")?)
+        tr.add_bundle(move prefixed)
+        assert tr.format("tinto.components.items", Args.new().with_i64("n", 1i64)) == "One item"
+        assert tr.format("tinto.components.items", Args.new().with_i64("n", 4i64)) == "4 items"
+    }
+}
+
+test "bundle_diff_sorted_added_changed_removed_and_noop" {
+    provide { IdentityNormalizer } {
+        let old: Bundle = make_reload_bundle(
+            "en",
+            r#"{"keep": "Same", "z_edit": "Old Z", "a_edit": "Old A", "z_drop": "Gone Z", "a_drop": "Gone A"}"#,
+        )?
+        let same_diff: ReloadDiff = Bundle.diff(old, old)
+        assert same_diff.is_empty()
+        assert same_diff.total_changes() == 0u64
+
+        let next: Bundle = make_reload_bundle(
+            "en",
+            r#"{"keep": "Same", "z_edit": "New Z", "a_edit": "New A", "z_new": "Add Z", "a_new": "Add A"}"#,
+        )?
+        let diff: ReloadDiff = Bundle.diff(old, next)
+        assert !diff.is_empty()
+        assert diff.added == ["a_new", "z_new"]
+        assert diff.changed == ["a_edit", "z_edit"]
+        assert diff.removed == ["a_drop", "z_drop"]
+        assert diff.total_changes() == 6u64
+    }
+}
+
+test "bundle_merge_diff_classifies_added_changed_and_skips_identical" {
+    provide { IdentityNormalizer } {
+        let base: Bundle = make_reload_bundle("en", r#"{"a": "One", "b": "Two", "keep": "Keep"}"#)?
+        let overlay: Bundle = make_reload_bundle("en", r#"{"b": "Two", "a": "One Updated", "z": "Zed", "c": "See"}"#)?
+        let diff: ReloadDiff = base.merge_diff(move overlay)
+        assert diff.added == ["c", "z"]
+        assert diff.changed == ["a"]
+        assert diff.removed.is_empty()
+        assert diff.total_changes() == 3u64
+        assert base.len() == 5u64
+        assert base.contains("keep")
+
+        let repeat: Bundle = make_reload_bundle("en", r#"{"a": "One Updated", "c": "See"}"#)?
+        let noop: ReloadDiff = base.merge_diff(move repeat)
+        assert noop.is_empty()
+        assert noop.total_changes() == 0u64
+    }
+}
+
+test "replace_locale_bundle_diff_removes_stale_keys_and_gates_version" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let en: bintl.Locale = bintl.parse_locale("en")?
+        let tr: Translator = Translator.new(en)
+        assert tr.version() == 0u64
+
+        let v1: Bundle = make_reload_bundle("en", r#"{"hello": "Hello", "old_key": "Stale", "keep": "Same"}"#)?
+        let d1: ReloadDiff = tr.replace_locale_bundle(move v1)
+        assert d1.added == ["hello", "keep", "old_key"]
+        assert d1.changed.is_empty()
+        assert d1.removed.is_empty()
+        assert tr.version() == 1u64
+        assert tr.format("old_key", Args.new()) == "Stale"
+
+        // Identical reload: empty diff and zero version bump.
+        let v1_again: Bundle = make_reload_bundle("en", r#"{"hello": "Hello", "old_key": "Stale", "keep": "Same"}"#)?
+        let d_noop: ReloadDiff = tr.replace_locale_bundle(move v1_again)
+        assert d_noop.is_empty()
+        assert tr.version() == 1u64
+
+        // Live reload with add, change, remove, and keep.
+        let v2: Bundle = make_reload_bundle("en", r#"{"hello": "Hi {$name}!", "fresh": "New", "keep": "Same"}"#)?
+        let d2: ReloadDiff = tr.replace_locale_bundle(move v2)
+        assert d2.added == ["fresh"]
+        assert d2.changed == ["hello"]
+        assert d2.removed == ["old_key"]
+        assert d2.total_changes() == 3u64
+        assert tr.version() == 2u64
+        assert !tr.contains("old_key")
+        assert !tr.has_message(en, "old_key")
+        assert (try tr.try_format("old_key", Args.new())) == .Err(.Missing("old_key"))
+        assert tr.format("hello", Args.new().with_str("name", "Tinto")) == "Hi Tinto!"
+        assert tr.format("fresh", Args.new()) == "New"
+        assert tr.format("keep", Args.new()) == "Same"
+
+        // Replacing with an empty bundle deletes all keys and bumps version; repeating empty is a no-op.
+        let empty1: Bundle = Bundle.new(en)
+        let d_clear: ReloadDiff = tr.replace_locale_bundle(move empty1)
+        assert d_clear.added.is_empty()
+        assert d_clear.changed.is_empty()
+        assert d_clear.removed == ["fresh", "hello", "keep"]
+        assert tr.version() == 3u64
+        assert !tr.contains("keep")
+
+        let empty2: Bundle = Bundle.new(en)
+        let d_empty_noop: ReloadDiff = tr.replace_locale_bundle(move empty2)
+        assert d_empty_noop.is_empty()
+        assert tr.version() == 3u64
+    }
+}
+
+test "replace_locale_bundle_inserts_new_locale_and_relinks_chain" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = Translator.new(bintl.parse_locale("en")?)
+        tr.add_bundle(make_reload_bundle("en", r#"{"greet": "Hello", "only_en": "English"}"#)?)
+        tr.set_locale(bintl.parse_locale("de-AT")?)
+        let ver_before: u64 = tr.version()
+        assert tr.format("greet", Args.new()) == "Hello"
+        assert tr.available_locale_tags() == ["en"]
+
+        // Adding `de` via replace_locale_bundle relinks `de-AT` -> `de` -> `en`.
+        let d_de: ReloadDiff = tr.replace_locale_bundle(make_reload_bundle("de", r#"{"greet": "Hallo", "only_de": "Deutsch"}"#)?)
+        assert d_de.added == ["greet", "only_de"]
+        assert d_de.changed.is_empty()
+        assert d_de.removed.is_empty()
+        assert tr.version() == ver_before + 1u64
+        assert tr.format("greet", Args.new()) == "Hallo"
+        assert tr.format("only_de", Args.new()) == "Deutsch"
+        assert tr.format("only_en", Args.new()) == "English"
+
+        // Adding `de-AT` via replace_locale_bundle relinks `de-AT` -> `de` -> `en`.
+        let d_at: ReloadDiff = tr.replace_locale_bundle(make_reload_bundle("de-AT", r#"{"greet": "Servus"}"#)?)
+        assert d_at.added == ["greet"]
+        assert tr.version() == ver_before + 2u64
+        assert tr.format("greet", Args.new()) == "Servus"
+        assert tr.format("only_de", Args.new()) == "Deutsch"
+        assert tr.available_locale_tags() == ["en", "de", "de-AT"]
+
+        // Same-core locale with u-extension replaces the existing `en` slot rather than duplicating it.
+        let en_ext: Bundle = make_reload_bundle("en-u-nu-latn", r#"{"greet": "Hello", "only_en": "English"}"#)?
+        let d_ext_noop: ReloadDiff = tr.replace_locale_bundle(move en_ext)
+        assert d_ext_noop.is_empty()
+        assert tr.available_locales().len() == 3u64
+        assert tr.version() == ver_before + 2u64
+    }
+}
+
+test "merge_bundle_and_prefixed_extension_overlays_with_app_override" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let tr: Translator = Translator.new(bintl.parse_locale("en")?)
+        assert tr.version() == 0u64
+
+        // Two extensions with colliding raw keys ("title", "close") stay isolated under their prefixes.
+        let comp_ext: Bundle = make_reload_bundle("en", r#"{"title": "Dialog", "close": "Close"}"#)?
+        let d1: ReloadDiff = tr.merge_bundle_with_prefix("tinto.components", move comp_ext)
+        assert d1.added == ["tinto.components.close", "tinto.components.title"]
+        assert d1.changed.is_empty()
+        assert d1.removed.is_empty()
+        assert tr.version() == 1u64
+
+        let editor_ext: Bundle = make_reload_bundle("en", r#"{"title": "Code Editor", "close": "Close Tab"}"#)?
+        let d2: ReloadDiff = tr.merge_bundle_with_prefix("tinto.blocks.editor", move editor_ext)
+        assert d2.added == ["tinto.blocks.editor.close", "tinto.blocks.editor.title"]
+        assert d2.changed.is_empty()
+        assert d2.removed.is_empty()
+        assert tr.version() == 2u64
+
+        assert tr.format("tinto.components.title", Args.new()) == "Dialog"
+        assert tr.format("tinto.components.close", Args.new()) == "Close"
+        assert tr.format("tinto.blocks.editor.title", Args.new()) == "Code Editor"
+        assert tr.format("tinto.blocks.editor.close", Args.new()) == "Close Tab"
+
+        // Re-merging identical prefixed overlay is a no-op with zero version bump.
+        let comp_again: Bundle = make_reload_bundle("en", r#"{"title": "Dialog", "close": "Close"}"#)?
+        let d_noop: ReloadDiff = tr.merge_bundle_with_prefix("tinto.components", move comp_again)
+        assert d_noop.is_empty()
+        assert tr.version() == 2u64
+
+        // App bundle merged after extensions overrides one key while keeping unrelated extension keys.
+        let app_overlay: Bundle = make_reload_bundle(
+            "en",
+            r#"{"tinto": {"components": {"close": "Dismiss"}}, "app": {"welcome": "Welcome"}}"#,
+        )?
+        let d3: ReloadDiff = tr.merge_bundle(move app_overlay)
+        assert d3.added == ["app.welcome"]
+        assert d3.changed == ["tinto.components.close"]
+        assert d3.removed.is_empty()
+        assert tr.version() == 3u64
+        assert tr.format("tinto.components.close", Args.new()) == "Dismiss"
+        assert tr.format("tinto.components.title", Args.new()) == "Dialog"
+        assert tr.format("tinto.blocks.editor.close", Args.new()) == "Close Tab"
+        assert tr.format("app.welcome", Args.new()) == "Welcome"
+
+        // Identical merge_bundle is also a no-op.
+        let app_again: Bundle = make_reload_bundle("en", r#"{"app": {"welcome": "Welcome"}}"#)?
+        let d_app_noop: ReloadDiff = tr.merge_bundle(move app_again)
+        assert d_app_noop.is_empty()
+        assert tr.version() == 3u64
+
+        // Empty prefix delegates to unprefixed merge.
+        let raw_overlay: Bundle = make_reload_bundle("en", r#"{"footer": "Footer"}"#)?
+        let d4: ReloadDiff = tr.merge_bundle_with_prefix("", move raw_overlay)
+        assert d4.added == ["footer"]
+        assert tr.version() == 4u64
+        assert tr.format("footer", Args.new()) == "Footer"
+    }
+}
+
+test "has_message_exact_locale_vs_contains_and_available_locale_tags" {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+        let en: bintl.Locale = bintl.parse_locale("en")?
+        let de: bintl.Locale = bintl.parse_locale("de")?
+        let de_at: bintl.Locale = bintl.parse_locale("de-AT")?
+        let fr: bintl.Locale = bintl.parse_locale("fr")?
+        let ja: bintl.Locale = bintl.parse_locale("ja")?
+
+        let tr: Translator = Translator.new(en)
+        tr.add_bundle(make_reload_bundle("en", r#"{"hello": "Hello", "only_en": "English"}"#)?)
+        tr.add_bundle(make_reload_bundle("de", r#"{"hello": "Hallo", "only_de": "Deutsch"}"#)?)
+        tr.add_bundle(make_reload_bundle("de-AT", r#"{"hello": "Servus"}"#)?)
+        tr.add_bundle(make_reload_bundle("fr", r#"{"only_fr": "Francais"}"#)?)
+        tr.set_locale(de_at.clone())
+
+        // Existing `available_locales` remains Vec<bintl.Locale>; `available_locale_tags` returns BCP-47 tags.
+        let locs: Vec<bintl.Locale> = tr.available_locales()
+        assert locs.len() == 4u64
+        assert locs[0u64] == en
+        assert locs[2u64] == de_at
+        assert tr.available_locale_tags() == ["en", "de", "de-AT", "fr"]
+
+        // `contains` follows the active lookup chain (`de-AT` -> `de` -> `en`), excluding `fr`.
+        assert tr.contains("hello")
+        assert tr.contains("only_de")
+        assert tr.contains("only_en")
+        assert !tr.contains("only_fr")
+
+        // `has_message` checks ONLY the exact locale's bundle slot (no fallback chain).
+        assert tr.has_message(de_at, "hello")
+        assert !tr.has_message(de_at, "only_de")
+        assert !tr.has_message(de_at, "only_en")
+        assert tr.has_message(de, "only_de")
+        assert !tr.has_message(de, "only_en")
+        assert tr.has_message(en, "only_en")
+        assert tr.has_message(fr, "only_fr")
+        assert !tr.has_message(fr, "hello")
+        assert !tr.has_message(ja, "hello")
+
+        // Same canonical locale core with u-extensions resolves the registered slot.
+        let en_arab: bintl.Locale = bintl.parse_locale("en-u-nu-arab")?
+        assert tr.has_message(en_arab, "only_en")
+    }
+}
+
+test "translator_version_gates_every_mutator_on_actual_change" {
+    provide { IdentityNormalizer } {
+        let en: bintl.Locale = bintl.parse_locale("en")?
+        let de: bintl.Locale = bintl.parse_locale("de")?
+        let fr: bintl.Locale = bintl.parse_locale("fr")?
+        let tr: Translator = Translator.new(en)
+        assert tr.version() == 0u64
+
+        // add_bundle: new locale bumps; identical content does not; new key bumps.
+        tr.add_bundle(make_reload_bundle("en", r#"{"a": "A"}"#)?)
+        assert tr.version() == 1u64
+        tr.add_bundle(make_reload_bundle("en", r#"{"a": "A"}"#)?)
+        assert tr.version() == 1u64
+        tr.add_bundle(make_reload_bundle("en", r#"{"b": "B"}"#)?)
+        assert tr.version() == 2u64
+        // Same-core locale with u-extensions merges into existing `en` slot cleanly.
+        tr.add_bundle(make_reload_bundle("en-u-nu-arab", r#"{"a": "A"}"#)?)
+        assert tr.available_locales().len() == 1u64
+        assert tr.version() == 2u64
+
+        // set_locale: same is no-op; different bumps; u-extension change bumps.
+        tr.set_locale(en.clone())
+        assert tr.version() == 2u64
+        tr.set_locale(de.clone())
+        assert tr.version() == 3u64
+        tr.set_locale(de.clone())
+        assert tr.version() == 3u64
+        tr.set_locale(bintl.parse_locale("de-u-nu-arab")?)
+        assert tr.version() == 4u64
+
+        // set_fallbacks: empty->empty no-op; adding bumps; same no-op; reordering bumps.
+        tr.set_fallbacks([])
+        assert tr.version() == 4u64
+        tr.set_fallbacks([fr.clone()])
+        assert tr.version() == 5u64
+        tr.set_fallbacks([fr.clone()])
+        assert tr.version() == 5u64
+        tr.set_fallbacks([fr.clone(), de.clone()])
+        assert tr.version() == 6u64
+        tr.set_fallbacks([de.clone(), fr.clone()])
+        assert tr.version() == 7u64
+
+        // set_bidi_isolation: same is no-op; change bumps.
+        tr.set_bidi_isolation(.None)
+        assert tr.version() == 7u64
+        tr.set_bidi_isolation(.Default)
+        assert tr.version() == 8u64
+        tr.set_bidi_isolation(.Default)
+        assert tr.version() == 8u64
+
+        // set_missing_message: same is no-op; change bumps.
+        tr.set_missing_message(.Id)
+        assert tr.version() == 8u64
+        tr.set_missing_message(.Empty)
+        assert tr.version() == 9u64
+        tr.set_missing_message(.Empty)
+        assert tr.version() == 9u64
+    }
+}

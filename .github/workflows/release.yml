@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  BLOOD_VERSION: "0.0.19"
+  BLOOD_VERSION: "0.0.22"
 
 jobs:
   release:
@@ -49,7 +49,7 @@ jobs:
       - name: Verify package.blood versions match tag
         run: |
           set -euo pipefail
-          for manifest in pkg/bi18n/package.blood pkg/bi18n_nfc/package.blood pkg/bi18n_check/package.blood; do
+          for manifest in pkg/bi18n/package.blood pkg/bi18n_nfc/package.blood pkg/bi18n_check/package.blood pkg/bi18n_formats/package.blood; do
             PKG_VER=$(awk -F'"' '/^[[:space:]]*version:[[:space:]]*"/ { print $2; exit }' "$manifest")
             if [ "$PKG_VER" != "${{ steps.meta.outputs.version }}" ]; then
               echo "::error::$manifest version '$PKG_VER' does not match tag '${{ steps.meta.outputs.tag }}'"

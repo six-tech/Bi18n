@@ -1,0 +1,333 @@
+namespace bi18n_formats
+
+/// Migrates legacy `rust-i18n` `%{var}` placeholders to MessageFormat 2 `{$var}` syntax.
+///
+/// - Converts valid `%{var}` (`[A-Za-z_][A-Za-z0-9_.-]*`) to `{$var}`.
+/// - Converts escaped `%%{name}` and `\%{name}` into `%\{name\}` (literal `%{name}` in MF2).
+/// - Preserves already-escaped `\{`, `\}`, `\\`, `\|` and already-converted `{$var}` idempotently.
+/// - Escapes unescaped literal `{`, `}`, `\` so every plain output parses cleanly as MF2.
+/// - Preserves MF2 complex/plural templates (`.input`, `.local`, `.match` with `{{...}}`) while
+///   converting embedded `%{var}` tokens inside quoted pattern text.
+pub fn convert_rust_i18n_placeholders(s: str) -> str {
+    let raw: [u8] = s
+    if !needs_migration_scan(raw) {
+        return s.clone()
+    }
+    if is_mf2_complex_template(raw) {
+        return convert_complex_mf2(s, raw)
+    }
+    convert_plain(s, raw)
+}
+
+priv fn needs_migration_scan(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    for i in 0u64..n {
+        let b: u8 = raw[i]
+        if b == '%' || b == '{' || b == '}' || b == '\\' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= '0' && b <= '9') || b == '.' || b == '-'
+}
+
+/// Scans `[A-Za-z_][A-Za-z0-9_.-]*` starting at `start` immediately followed by `}`.
+/// Returns the byte offset of that closing `}` on success.
+priv fn scan_braced_ident(raw: [u8], start: u64) -> Option<u64> {
+    let n: u64 = raw.len()
+    if start >= n || !is_ident_start(raw[start]) {
+        return .None
+    }
+    let i: u64 = start + 1u64
+    while i < n && is_ident_cont(raw[i]) {
+        i += 1u64
+    }
+    if i < n && raw[i] == '}' {
+        .Some(i)
+    } else {
+        .None
+    }
+}
+
+priv fn starts_with_kw(raw: [u8], pos: u64, kw: [u8], allow_brace: bool) -> bool {
+    let klen: u64 = kw.len()
+    if pos + klen >= raw.len() {
+        return false
+    }
+    for j in 0u64..klen {
+        if raw[pos + j] != kw[j] {
+            return false
+        }
+    }
+    let next: u8 = raw[pos + klen]
+    is_ascii_ws(next) || (allow_brace && next == '{')
+}
+
+priv fn is_mf2_complex_template(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    let i: u64 = 0u64
+    while i < n && is_ascii_ws(raw[i]) {
+        i += 1u64
+    }
+    starts_with_kw(raw, i, b".input", true)
+        || starts_with_kw(raw, i, b".local", false)
+        || starts_with_kw(raw, i, b".match", false)
+}
+
+priv fn count_closing_braces(raw: [u8], pos: u64) -> u64 {
+    let n: u64 = raw.len()
+    let i: u64 = pos
+    while i < n && raw[i] == '}' {
+        i += 1u64
+    }
+    i - pos
+}
+
+priv fn is_mf2_escape_target(b: u8) -> bool {
+    b == '\\' || b == '{' || b == '}' || b == '|'
+}
+
+priv fn flush_chunk(mut out: std.bytes.Bytes, raw: [u8], chunk_start: u64, pos: u64) {
+    if pos > chunk_start {
+        out.push_bytes(raw[chunk_start..pos])
+    }
+}
+
+priv fn convert_plain(s: str, raw: [u8]) -> str {
+    let n: u64 = raw.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let chunk_start: u64 = 0u64
+    let i: u64 = 0u64
+
+    while i < n {
+        let b: u8 = raw[i]
+        if b == '%' {
+            if i + 2u64 < n && raw[i + 1u64] == '%' && raw[i + 2u64] == '{' {
+                flush_chunk(mut out, raw, chunk_start, i)
+                out.push_bytes(b"%\\{")
+                i += 3u64
+                chunk_start = i
+            } else if i + 1u64 < n && raw[i + 1u64] == '{' {
+                if scan_braced_ident(raw, i + 2u64) is .Some(close_pos) {
+                    flush_chunk(mut out, raw, chunk_start, i)
+                    out.push_bytes(b"{$")
+                    out.push_bytes(raw[i + 2u64..close_pos])
+                    out.push_byte('}')
+                    i = close_pos + 1u64
+                    chunk_start = i
+                } else {
+                    flush_chunk(mut out, raw, chunk_start, i)
+                    out.push_bytes(b"%\\{")
+                    i += 2u64
+                    chunk_start = i
+                }
+            } else {
+                i += 1u64
+            }
+        } else if b == '\\' {
+            if i + 2u64 < n && raw[i + 1u64] == '%' && raw[i + 2u64] == '{' {
+                flush_chunk(mut out, raw, chunk_start, i)
+                out.push_bytes(b"%\\{")
+                i += 3u64
+                chunk_start = i
+            } else if i + 1u64 < n && is_mf2_escape_target(raw[i + 1u64]) {
+                i += 2u64
+            } else {
+                flush_chunk(mut out, raw, chunk_start, i)
+                out.push_bytes(b"\\\\")
+                i += 1u64
+                chunk_start = i
+            }
+        } else if b == '{' {
+            if i + 1u64 < n && raw[i + 1u64] == '$' {
+                if scan_braced_ident(raw, i + 2u64) is .Some(close_pos) {
+                    i = close_pos + 1u64
+                    continue
+                }
+            }
+            flush_chunk(mut out, raw, chunk_start, i)
+            out.push_bytes(b"\\{")
+            i += 1u64
+            chunk_start = i
+        } else if b == '}' {
+            flush_chunk(mut out, raw, chunk_start, i)
+            out.push_bytes(b"\\}")
+            i += 1u64
+            chunk_start = i
+        } else {
+            i += 1u64
+        }
+    }
+
+    flush_chunk(mut out, raw, chunk_start, n)
+    out.into_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Scans an existing MF2 expression or markup placeholder `{ ... }` inside a quoted pattern.
+/// Returns the byte offset of its closing `}` when matched, or `.None`.
+priv fn scan_mf2_placeholder_in_quoted(raw: [u8], open_pos: u64) -> Option<u64> {
+    let n: u64 = raw.len()
+    let i: u64 = open_pos + 1u64
+    while i < n && is_ascii_ws(raw[i]) {
+        i += 1u64
+    }
+    if i >= n {
+        return .None
+    }
+    let first: u8 = raw[i]
+    if first != '$' && first != ':' && first != '#' && first != '/' && first != '|' {
+        return .None
+    }
+
+    while i < n {
+        let c: u8 = raw[i]
+        if c == '|' {
+            // Skip MF2 quoted literal `|...|`.
+            i += 1u64
+            while i < n {
+                if raw[i] == '\\' && i + 1u64 < n {
+                    i += 2u64
+                } else if raw[i] == '|' {
+                    i += 1u64
+                    break
+                } else {
+                    i += 1u64
+                }
+            }
+        } else if c == '{' {
+            return .None
+        } else if c == '}' {
+            if count_closing_braces(raw, i) == 2u64 {
+                return .None
+            }
+            return .Some(i)
+        } else {
+            i += 1u64
+        }
+    }
+    .None
+}
+
+priv fn convert_complex_mf2(s: str, raw: [u8]) -> str {
+    let n: u64 = raw.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let chunk_start: u64 = 0u64
+    let i: u64 = 0u64
+    let in_quoted: bool = false
+
+    while i < n {
+        if !in_quoted {
+            let b: u8 = raw[i]
+            if b == '|' {
+                // Skip quoted literal in declarations or variant keys.
+                i += 1u64
+                while i < n {
+                    if raw[i] == '\\' && i + 1u64 < n {
+                        i += 2u64
+                    } else if raw[i] == '|' {
+                        i += 1u64
+                        break
+                    } else {
+                        i += 1u64
+                    }
+                }
+            } else if b == '{' && i + 1u64 < n && raw[i + 1u64] == '{' {
+                in_quoted = true
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+            continue
+        }
+
+        // Inside a `{{ ... }}` quoted pattern.
+        let b: u8 = raw[i]
+        if b == '}' {
+            let run: u64 = count_closing_braces(raw, i)
+            if run == 2u64 {
+                in_quoted = false
+                i += 2u64
+            } else if run == 1u64 {
+                flush_chunk(mut out, raw, chunk_start, i)
+                out.push_bytes(b"\\}")
+                i += 1u64
+                chunk_start = i
+            } else {
+                // Escape excess leading `}`s and leave the final `}}` to close the quoted pattern.
+                flush_chunk(mut out, raw, chunk_start, i)
+                let extra: u64 = run - 2u64
+                for _ in 0u64..extra {
+                    out.push_bytes(b"\\}")
+                }
+                out.push_bytes(b"}}")
+                in_quoted = false
+                i += run
+                chunk_start = i
+            }
+        } else if b == '%' {
+            if i + 2u64 < n && raw[i + 1u64] == '%' && raw[i + 2u64] == '{' {
+                flush_chunk(mut out, raw, chunk_start, i)
+                out.push_bytes(b"%\\{")
+                i += 3u64
+                chunk_start = i
+            } else if i + 1u64 < n && raw[i + 1u64] == '{' {
+                if scan_braced_ident(raw, i + 2u64) is .Some(close_pos)
+                    && count_closing_braces(raw, close_pos) != 2u64
+                {
+                    flush_chunk(mut out, raw, chunk_start, i)
+                    out.push_bytes(b"{$")
+                    out.push_bytes(raw[i + 2u64..close_pos])
+                    out.push_byte('}')
+                    i = close_pos + 1u64
+                    chunk_start = i
+                } else {
+                    flush_chunk(mut out, raw, chunk_start, i)
+                    out.push_bytes(b"%\\{")
+                    i += 2u64
+                    chunk_start = i
+                }
+            } else {
+                i += 1u64
+            }
+        } else if b == '\\' {
+            if i + 2u64 < n && raw[i + 1u64] == '%' && raw[i + 2u64] == '{' {
+                flush_chunk(mut out, raw, chunk_start, i)
+                out.push_bytes(b"%\\{")
+                i += 3u64
+                chunk_start = i
+            } else if i + 1u64 < n && is_mf2_escape_target(raw[i + 1u64]) {
+                i += 2u64
+            } else {
+                flush_chunk(mut out, raw, chunk_start, i)
+                out.push_bytes(b"\\\\")
+                i += 1u64
+                chunk_start = i
+            }
+        } else if b == '{' {
+            if scan_mf2_placeholder_in_quoted(raw, i) is .Some(close_pos) {
+                i = close_pos + 1u64
+            } else {
+                flush_chunk(mut out, raw, chunk_start, i)
+                out.push_bytes(b"\\{")
+                i += 1u64
+                chunk_start = i
+            }
+        } else {
+            i += 1u64
+        }
+    }
+
+    flush_chunk(mut out, raw, chunk_start, n)
+    out.into_str() catch { std.Malformed { .. } => s.clone() }
+}
