@@ -1,0 +1,422 @@
+namespace bi18n_check
+
+priv fn has_diag(diags: [Diagnostic], sev: Severity, code: str) -> bool {
+    for d in diags {
+        if d.severity == sev && d.code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_diag_for(diags: [Diagnostic], sev: Severity, code: str, locale: Option<str>, key: Option<str>) -> bool {
+    for d in diags {
+        if d.severity == sev && d.code == code && d.locale == locale && d.key == key {
+            return true
+        }
+    }
+    false
+}
+
+priv fn count_diag_code(diags: [Diagnostic], code: str) -> u64 {
+    let n: u64 = 0u64
+    for d in diags {
+        if d.code == code {
+            n += 1u64
+        }
+    }
+    n
+}
+
+test "parse_tinto_settings_reads_nested_i18n_only_and_handles_nulls" {
+    let base: Settings = Settings.default()
+
+    // Empty, whitespace, empty object, and explicit `"i18n": null` return defaults
+    assert parse_tinto_settings("", base)? == base
+    assert parse_tinto_settings("   \n\t ", base)? == base
+    assert parse_tinto_settings("{}", base)? == base
+    assert parse_tinto_settings("{\"i18n\": null}", base)? == base
+
+    // Top-level keys outside `"i18n"` (including `"locales"`, `"store": { "locales": ... }`, `"timeZones"`) are ignored
+    let unrelated: str = """
+        {
+            "name": "my-tinto-app",
+            "locales": ["fr", "de"],
+            "defaultLocale": "fr",
+            "localesDir": "wrong/dir",
+            "timeZones": ["Europe/Zagreb"],
+            "store": { "locales": ["es"], "defaultLocale": "es" }
+        }
+        """
+    assert parse_tinto_settings(unrelated, base)? == base
+
+    // Full nested `"i18n"` object populates all 6 fields while still ignoring top-level distractors
+    let full_manifest: str = """
+        {
+            "name": "tinto-shop",
+            "locales": ["wrong"],
+            "store": { "locales": ["also-wrong"] },
+            "i18n": {
+                "locales": ["en", "hr", "de"],
+                "defaultLocale": "hr",
+                "fallbackLocales": ["en"],
+                "localesDir": "assets/i18n",
+                "defaultNamespace": "common",
+                "timeZones": ["Europe/Zagreb", "UTC"]
+            }
+        }
+        """
+    let parsed: Settings = parse_tinto_settings(full_manifest, base)?
+    assert parsed.messages == "assets/i18n"
+    assert parsed.default_locale == "hr"
+    assert parsed.default_namespace == .Some("common")
+    assert parsed.locales == ["en", "hr", "de"]
+    assert parsed.fallback_locales == ["en"]
+    assert parsed.time_zones == ["Europe/Zagreb", "UTC"]
+
+    // Explicit JSON `null` on individual `"i18n"` fields preserves defaults cleanly
+    let partial_nulls: str = """
+        {
+            "i18n": {
+                "locales": null,
+                "defaultLocale": null,
+                "fallbackLocales": null,
+                "localesDir": "i18n",
+                "defaultNamespace": null,
+                "timeZones": null
+            }
+        }
+        """
+    let kept: Settings = parse_tinto_settings(partial_nulls, parsed)?
+    assert kept.messages == "i18n"
+    assert kept.default_locale == "hr"
+    assert kept.default_namespace == .Some("common")
+    assert kept.locales == ["en", "hr", "de"]
+    assert kept.fallback_locales == ["en"]
+    assert kept.time_zones == ["Europe/Zagreb", "UTC"]
+
+    // Non-object roots and invalid field types inside `"i18n"` fail with CheckError
+    assert (try parse_tinto_settings("[]", base)).is_err()
+    assert (try parse_tinto_settings("null", base)).is_err()
+    assert (try parse_tinto_settings("{broken", base)).is_err()
+    assert (try parse_tinto_settings("{\"i18n\": []}", base)).is_err()
+    assert (try parse_tinto_settings("{\"i18n\": {\"localesDir\": 42}}", base)).is_err()
+    assert (try parse_tinto_settings("{\"i18n\": {\"locales\": \"en\"}}", base)).is_err()
+}
+
+test "parse_bi18n_json_settings_reads_top_level_fields" {
+    let base: Settings = Settings.default()
+    assert parse_bi18n_json_settings("", base)? == base
+
+    let src: str = """
+        {
+            "locales": ["en", "hr"],
+            "defaultLocale": "en",
+            "fallbackLocales": ["en"],
+            "localesDir": "translations",
+            "defaultNamespace": "ui",
+            "timeZones": ["UTC"]
+        }
+        """
+    let s: Settings = parse_bi18n_json_settings(src, base)?
+    assert s.messages == "translations"
+    assert s.default_locale == "en"
+    assert s.default_namespace == .Some("ui")
+    assert s.locales == ["en", "hr"]
+    assert s.fallback_locales == ["en"]
+    assert s.time_zones == ["UTC"]
+
+    let nulls: str = "{\"locales\": null, \"localesDir\": null, \"defaultLocale\": \"de\"}"
+    let s2: Settings = parse_bi18n_json_settings(nulls, s)?
+    assert s2.default_locale == "de"
+    assert s2.messages == "translations"
+    assert s2.locales == ["en", "hr"]
+
+    assert (try parse_bi18n_json_settings("[]", base)).is_err()
+    assert (try parse_bi18n_json_settings("{\"locales\": 123}", base)).is_err()
+}
+
+test "load_catalog_in_memory_is_pure_and_normalizes_paths_and_namespaces" {
+    let settings: Settings = Settings {
+        messages: "./assets/locales/"
+        default_locale: "en"
+        default_namespace: .Some("common")
+    }
+    let files: Map<str, str> = Map.new<str, str>()
+    files.insert("./assets\\locales\\en.json", "{\"hello\": \"Hello, {$$name}!\"}")
+    files.insert("assets/locales/en/common.json", "{\"welcome\": \"Welcome\"}")
+    files.insert("assets/locales/en/checkout.json", "{\"title\": \"Checkout\"}")
+    files.insert("hr.json", "{\"hello\": \"Bok, {$$name}!\"}")
+    files.insert("hr/checkout.json", "{\"title\": \"Blagajna\"}")
+    files.insert("tinto.json", "{\"name\": \"ignored\"}")
+    files.insert("bi18n.json", "{\"localesDir\": \"ignored\"}")
+    files.insert("README.md", "ignored")
+
+    let cat: Catalog = load_catalog_in_memory(settings, files)?
+    assert cat.files == [
+        "assets/locales/en.json"
+        "assets/locales/en/checkout.json"
+        "assets/locales/en/common.json"
+        "hr.json"
+        "hr/checkout.json"
+    ]
+    assert check_call(cat, settings, "hello", ["name"]).is_empty()
+    assert check_call(cat, settings, "welcome", []).is_empty()
+    assert check_call(cat, settings, "checkout.title", []).is_empty()
+    assert check_call(cat, settings, "common.welcome", []).len() == 1u64
+}
+
+test "validate_catalogs_in_memory_pure_clean_and_all_diagnostic_codes" {
+    // 1. Clean catalog with zero diagnostics
+    let clean_manifest: str = "{\"i18n\": {\"locales\": [\"en\", \"hr\"], \"defaultLocale\": \"en\", \"localesDir\": \"locales\"}}"
+    let clean_files: Map<str, str> = Map.new<str, str>()
+    clean_files.insert("locales/en.json", "{\"hello\": \"Hello, {$$name}!\"}")
+    clean_files.insert("locales/hr.json", "{\"hello\": \"Bok, {$$name}!\"}")
+    let clean_rep: ValidationReport = validate_catalogs_in_memory(clean_manifest, clean_files)
+    assert !clean_rep.has_errors()
+    assert clean_rep.error_count() == 0u64
+    assert clean_rep.warning_count() == 0u64
+    assert clean_rep.diagnostics.is_empty()
+
+    // 2. Invalid manifest JSON
+    let bad_manifest_rep: ValidationReport = validate_catalogs_in_memory("{not valid", clean_files)
+    assert bad_manifest_rep.has_errors()
+    assert bad_manifest_rep.error_count() == 1u64
+    assert has_diag(bad_manifest_rep.diagnostics.view_of(), .Error, "bi18n/invalid-manifest")
+
+    // 3. Missing default locale (empty catalog)
+    let empty_files: Map<str, str> = Map.new<str, str>()
+    let no_def_rep: ValidationReport = validate_catalogs_in_memory(clean_manifest, empty_files)
+    assert no_def_rep.has_errors()
+    assert has_diag_for(no_def_rep.diagnostics.view_of(), .Error, "bi18n/missing-default-locale", .Some("en"), .None)
+    assert has_diag_for(no_def_rep.diagnostics.view_of(), .Warning, "bi18n/missing-declared-locale", .Some("en"), .None)
+    assert has_diag_for(no_def_rep.diagnostics.view_of(), .Warning, "bi18n/missing-declared-locale", .Some("hr"), .None)
+
+    // 4. All per-file and cross-locale diagnostics without aborting on first broken file
+    let manifest: str = "{\"i18n\": {\"locales\": [\"en\", \"de\", \"fr\", \"es\"], \"defaultLocale\": \"en\", \"localesDir\": \"locales\"}}"
+    let files: Map<str, str> = Map.new<str, str>()
+    files.insert("locales/en.json", "{\"hello\": \"Hello, {$$name}!\", \"items\": \"Count: {$$count}\", \"bad_num\": 42, \"bad_mf2\": \"{$$broken\"}")
+    files.insert("locales/de.json", "{\"hello\": \"Hallo, {$$user}!\", \"extra_only\": \"Nur DE\"}")
+    files.insert("locales/fr.json", "{invalid json")
+    let rep: ValidationReport = validate_catalogs_in_memory(manifest, files)
+
+    assert rep.has_errors()
+    assert has_diag_for(rep.diagnostics.view_of(), .Error, "bi18n/invalid-json", .Some("fr"), .None)
+    assert has_diag_for(rep.diagnostics.view_of(), .Error, "bi18n/not-text", .Some("en"), .Some("bad_num"))
+    assert has_diag_for(rep.diagnostics.view_of(), .Error, "bi18n/invalid-mf2", .Some("en"), .Some("bad_mf2"))
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-declared-locale", .Some("es"), .None)
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-declared-locale", .Some("fr"), .None)
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("de"), .Some("items"))
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/extra-key", .Some("de"), .Some("extra_only"))
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/mismatched-args", .Some("de"), .Some("hello"))
+    assert rep.error_count() == 3u64
+    assert rep.warning_count() >= 5u64
+
+    // Deterministic ordering on repeated invocation
+    let rep2: ValidationReport = validate_catalogs_in_memory(manifest, files)
+    assert rep.diagnostics == rep2.diagnostics
+}
+
+test "validate_catalogs_in_memory_bcp47_parent_subtag_inheritance" {
+    let manifest: str = "{\"i18n\": {\"locales\": [\"en\", \"en-GB\", \"zh\", \"zh-Hans\", \"zh-Hans-TW\", \"fr-CA\"], \"defaultLocale\": \"en\", \"localesDir\": \"locales\"}}"
+    let files: Map<str, str> = Map.new<str, str>()
+    files.insert("locales/en.json", "{\"a\": \"A\", \"b\": \"B\", \"c\": \"C\", \"d\": \"D\"}")
+    // en-GB only overrides `a`; inherits `b`, `c`, `d` from `en`
+    files.insert("locales/en-GB.json", "{\"a\": \"A (UK)\"}")
+    // zh defines `a`, `b`; zh-Hans adds `c`; zh-Hans-TW overrides `a` -> inherits `b` from `zh` and `c` from `zh-Hans`, ONLY misses `d`!
+    files.insert("locales/zh.json", "{\"a\": \"zh-A\", \"b\": \"zh-B\"}")
+    files.insert("locales/zh-Hans.json", "{\"c\": \"zh-Hans-C\"}")
+    files.insert("locales/zh-Hans-TW.json", "{\"a\": \"zh-Hans-TW-A\"}")
+    // fr-CA has no `fr` parent in catalog -> misses `b`, `c`, `d`
+    files.insert("locales/fr-CA.json", "{\"a\": \"fr-CA-A\"}")
+
+    let rep: ValidationReport = validate_catalogs_in_memory(manifest, files)
+    assert !rep.has_errors()
+    assert count_diag_code(rep.diagnostics.view_of(), "bi18n/missing-declared-locale") == 0u64
+
+    // en-GB inherits everything from `en` -> zero missing keys for en-GB
+    assert !has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("en-GB"), .Some("b"))
+    assert !has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("en-GB"), .Some("c"))
+    assert !has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("en-GB"), .Some("d"))
+
+    // zh-Hans-TW inherits `b` from `zh` and `c` from `zh-Hans`, only misses `d`
+    assert !has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("zh-Hans-TW"), .Some("a"))
+    assert !has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("zh-Hans-TW"), .Some("b"))
+    assert !has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("zh-Hans-TW"), .Some("c"))
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("zh-Hans-TW"), .Some("d"))
+
+    // zh-Hans inherits `a`, `b` from `zh`, only misses `d`
+    assert !has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("zh-Hans"), .Some("a"))
+    assert !has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("zh-Hans"), .Some("b"))
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("zh-Hans"), .Some("d"))
+
+    // fr-CA has no `fr` ancestor -> misses `b`, `c`, `d`
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("fr-CA"), .Some("b"))
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("fr-CA"), .Some("c"))
+    assert has_diag_for(rep.diagnostics.view_of(), .Warning, "bi18n/missing-key", .Some("fr-CA"), .Some("d"))
+}
+
+test "diagnostic_and_severity_json_roundtrip" {
+    let diag: Diagnostic = Diagnostic {
+        severity: .Warning
+        code: "bi18n/mismatched-args"
+        file: .Some("locales/hr.json")
+        locale: .Some("hr")
+        key: .Some("hello")
+        message: "message `hello` argument mismatch"
+    }
+    let encoded: str = std.json.encode(diag)
+    assert encoded.contains("\"severity\":\"Warning\"")
+    assert encoded.contains("\"code\":\"bi18n/mismatched-args\"")
+    assert encoded.contains("\"file\":\"locales/hr.json\"")
+    assert encoded.contains("\"locale\":\"hr\"")
+    assert encoded.contains("\"key\":\"hello\"")
+
+    let decoded: Diagnostic = std.json.decode<Diagnostic>(encoded)?
+    assert decoded == diag
+
+    let info_diag: Diagnostic = Diagnostic {
+        severity: .Info
+        code: "bi18n/info-sample"
+        file: .None
+        locale: .None
+        key: .None
+        message: "ok"
+    }
+    let info_json: str = std.json.encode(info_diag)
+    assert std.json.decode<Diagnostic>(info_json)? == info_diag
+}
+
+priv fn check_disk_discovery_scenarios(root: str) needs { std.sys.Fs } fails { std.sys.IoError, CheckError } {
+    // 1. tinto.json-only workspace (zero Cargo.toml)
+    let d_tinto: str = join_posix(root, "only_tinto")
+    let d_tinto_loc: str = join_posix(d_tinto, "i18n")
+    std.sys.Fs.make_dir_all(d_tinto_loc)?
+    std.sys.write_text(
+        join_posix(d_tinto, "tinto.json"),
+        "{\"name\":\"app\",\"locales\":[\"ignored\"],\"i18n\":{\"locales\":[\"en\",\"hr\"],\"defaultLocale\":\"en\",\"localesDir\":\"i18n\"}}",
+    )?
+    std.sys.write_text(join_posix(d_tinto_loc, "en.json"), "{\"hi\": \"Hi {$$name}\"}")?
+    std.sys.write_text(join_posix(d_tinto_loc, "hr.json"), "{\"hi\": \"Bok {$$name}\"}")?
+
+    let loaded_tinto: LoadedSettings = load_settings_with_info(d_tinto, Settings.default())?
+    assert loaded_tinto.source == .TintoJson
+    assert loaded_tinto.warnings.is_empty()
+    assert loaded_tinto.settings.messages == "i18n"
+    assert loaded_tinto.settings.locales == ["en", "hr"]
+    assert check_t(.Some(d_tinto.clone()), "hi", ["name"]).errors.is_empty()
+    let rep_tinto: ValidationReport = validate_catalogs(d_tinto, Settings.default())
+    assert !rep_tinto.has_errors()
+    assert rep_tinto.diagnostics.is_empty()
+
+    // 2. bi18n.json-only workspace (zero Cargo.toml)
+    let d_bjson: str = join_posix(root, "only_bi18n_json")
+    let d_bjson_loc: str = join_posix(d_bjson, "msgs")
+    std.sys.Fs.make_dir_all(d_bjson_loc)?
+    std.sys.write_text(
+        join_posix(d_bjson, "bi18n.json"),
+        "{\"locales\":[\"en\"],\"defaultLocale\":\"en\",\"localesDir\":\"msgs\"}",
+    )?
+    std.sys.write_text(join_posix(d_bjson_loc, "en.json"), "{\"ok\": \"OK\"}")?
+    let loaded_bjson: LoadedSettings = load_settings_with_info(d_bjson, Settings.default())?
+    assert loaded_bjson.source == .Bi18nJson
+    assert loaded_bjson.warnings.is_empty()
+    assert loaded_bjson.settings.messages == "msgs"
+    let rep_bjson: ValidationReport = validate_catalogs(d_bjson, Settings.default())
+    assert !rep_bjson.has_errors()
+    assert rep_bjson.diagnostics.is_empty()
+
+    // 3. bi18n.toml-only workspace with extended array keys and zero deprecation warning
+    let d_btoml: str = join_posix(root, "only_bi18n_toml")
+    let d_btoml_loc: str = join_posix(d_btoml, "toml_locales")
+    std.sys.Fs.make_dir_all(d_btoml_loc)?
+    std.sys.write_text(
+        join_posix(d_btoml, "bi18n.toml"),
+        "[bi18n]\nmessages = \"toml_locales\"\ndefault-locale = \"en\"\nlocales = [\"en\", \"de\"]\nfallback-locales = [\"en\"]\ntime-zones = [\"UTC\"]\n",
+    )?
+    std.sys.write_text(join_posix(d_btoml_loc, "en.json"), "{\"ok\": \"OK\"}")?
+    std.sys.write_text(join_posix(d_btoml_loc, "de.json"), "{\"ok\": \"Gut\"}")?
+    let loaded_btoml: LoadedSettings = load_settings_with_info(d_btoml, Settings.default())?
+    assert loaded_btoml.source == .Bi18nToml
+    assert loaded_btoml.warnings.is_empty()
+    assert loaded_btoml.settings.locales == ["en", "de"]
+    assert loaded_btoml.settings.fallback_locales == ["en"]
+    assert loaded_btoml.settings.time_zones == ["UTC"]
+    let rep_btoml: ValidationReport = validate_catalogs(d_btoml, Settings.default())
+    assert !rep_btoml.has_errors()
+    assert rep_btoml.diagnostics.is_empty()
+
+    // 4. Precedence: tinto.json > bi18n.json > bi18n.toml > Cargo.toml
+    let d_p1: str = join_posix(root, "prec_all4")
+    std.sys.Fs.make_dir_all(d_p1)?
+    std.sys.write_text(join_posix(d_p1, "tinto.json"), "{\"i18n\":{\"localesDir\":\"from_tinto\"}}")?
+    std.sys.write_text(join_posix(d_p1, "bi18n.json"), "{\"localesDir\":\"from_bjson\"}")?
+    std.sys.write_text(join_posix(d_p1, "bi18n.toml"), "[bi18n]\nmessages = \"from_btoml\"\n")?
+    std.sys.write_text(join_posix(d_p1, "Cargo.toml"), "[package.metadata.dxn_i18n]\nmessages = \"from_cargo\"\n")?
+    let r_p1: LoadedSettings = load_settings_with_info(d_p1, Settings.default())?
+    assert r_p1.source == .TintoJson
+    assert r_p1.settings.messages == "from_tinto"
+    assert r_p1.warnings.is_empty()
+
+    let d_p2: str = join_posix(root, "prec_3")
+    std.sys.Fs.make_dir_all(d_p2)?
+    std.sys.write_text(join_posix(d_p2, "bi18n.json"), "{\"localesDir\":\"from_bjson\"}")?
+    std.sys.write_text(join_posix(d_p2, "bi18n.toml"), "[bi18n]\nmessages = \"from_btoml\"\n")?
+    std.sys.write_text(join_posix(d_p2, "Cargo.toml"), "[package.metadata.dxn_i18n]\nmessages = \"from_cargo\"\n")?
+    let r_p2: LoadedSettings = load_settings_with_info(d_p2, Settings.default())?
+    assert r_p2.source == .Bi18nJson
+    assert r_p2.settings.messages == "from_bjson"
+    assert r_p2.warnings.is_empty()
+
+    let d_p3: str = join_posix(root, "prec_2")
+    std.sys.Fs.make_dir_all(d_p3)?
+    std.sys.write_text(join_posix(d_p3, "bi18n.toml"), "[bi18n]\nmessages = \"from_btoml\"\n")?
+    std.sys.write_text(join_posix(d_p3, "Cargo.toml"), "[package.metadata.dxn_i18n]\nmessages = \"from_cargo\"\n")?
+    let r_p3: LoadedSettings = load_settings_with_info(d_p3, Settings.default())?
+    assert r_p3.source == .Bi18nToml
+    assert r_p3.settings.messages == "from_btoml"
+    assert r_p3.warnings.is_empty()
+
+    // 5. Legacy Cargo.toml [package.metadata.dxn_i18n] emits `bi18n/deprecated-config` warning
+    let d_legacy: str = join_posix(root, "legacy_cargo")
+    let d_legacy_loc: str = join_posix(d_legacy, "locales")
+    std.sys.Fs.make_dir_all(d_legacy_loc)?
+    std.sys.write_text(
+        join_posix(d_legacy, "Cargo.toml"),
+        "[package]\nname = \"old\"\n[package.metadata.dxn_i18n]\nmessages = \"locales\"\n",
+    )?
+    std.sys.write_text(join_posix(d_legacy_loc, "en.json"), "{\"hi\": \"Hi\"}")?
+    let r_legacy: LoadedSettings = load_settings_with_info(d_legacy, Settings.default())?
+    assert r_legacy.source == .CargoDxnI18nLegacy
+    assert r_legacy.warnings.len() == 1u64
+    assert has_diag(r_legacy.warnings.view_of(), .Warning, "bi18n/deprecated-config")
+    let rep_legacy: ValidationReport = validate_catalogs(d_legacy, Settings.default())
+    assert !rep_legacy.has_errors()
+    assert rep_legacy.warning_count() == 1u64
+    assert has_diag(rep_legacy.diagnostics.view_of(), .Warning, "bi18n/deprecated-config")
+
+    // 6. Cargo.toml with [bi18n] (not dxn_i18n) emits zero deprecation warning
+    let d_cargo_bi18n: str = join_posix(root, "cargo_bi18n")
+    let d_cargo_loc: str = join_posix(d_cargo_bi18n, "locales")
+    std.sys.Fs.make_dir_all(d_cargo_loc)?
+    std.sys.write_text(
+        join_posix(d_cargo_bi18n, "Cargo.toml"),
+        "[package]\nname = \"clean\"\n[bi18n]\nmessages = \"locales\"\n",
+    )?
+    std.sys.write_text(join_posix(d_cargo_loc, "en.json"), "{\"hi\": \"Hi\"}")?
+    let r_clean: LoadedSettings = load_settings_with_info(d_cargo_bi18n, Settings.default())?
+    assert r_clean.source == .CargoBi18n
+    assert r_clean.warnings.is_empty()
+    let rep_clean: ValidationReport = validate_catalogs(d_cargo_bi18n, Settings.default())
+    assert !rep_clean.has_errors()
+    assert rep_clean.diagnostics.is_empty()
+}
+
+test "disk_manifest_discovery_precedence_and_deprecation_warning" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bi18n_tinto_disc_")?
+        let root: str = tmp.path()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        check_disk_discovery_scenarios(root)?
+    }
+}
