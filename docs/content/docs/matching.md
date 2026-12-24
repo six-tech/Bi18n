@@ -7,7 +7,7 @@ order: 30
 
 A matcher chooses one of several patterns from the value of one or more variables. It is how a message says "1 item" and "3 items" in English, "1 artikl", "3 artikla", and "5 artikala" in Croatian, or picks a form by grammatical gender.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         ".input {$$count :number}\n.match $$count\n0   {{Your cart is empty.}}\none {{One item in your cart.}}\n*   {{{$$count} items in your cart.}}",
@@ -53,7 +53,7 @@ A key that parses as an MF2 number matches that exact numeric value before any p
 
 To select strictly by exact numeric match, pass `select=exact`:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         r".input {$n :number select=exact} .match $n one {{category}} 1 {{exact}} * {{other}}",
@@ -68,7 +68,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 `select=ordinal` selects by ordinal category (`1st`, `2nd`, `3rd`). In English, `one` covers 1, 21, 31; `two` covers 2, 22; `few` covers 3, 23; and `other` covers the rest including 11–13.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         ".input {$$place :number select=ordinal}\n.match $$place\none {{{$$place}st}}\ntwo {{{$$place}nd}}\nfew {{{$$place}rd}}\n*   {{{$$place}th}}",
@@ -88,7 +88,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 `:string` selects the variant whose key equals the text (case-sensitive). When `bi18n_nfc.UnicodeNfc` is provided, keys and values compare in Unicode NFC so composed and decomposed accents match.
 
-```blood
+```rust
 provide { bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         ".input {$$gender :string}\n.match $$gender\nfemale {{She replied.}}\nmale   {{He replied.}}\n*      {{They replied.}}",
@@ -105,7 +105,7 @@ Bare keys accept names and numbers; quote anything else with `|two words|`. Driv
 
 List multiple selectors after `.match` and give each variant one key per selector. Earlier selectors take precedence: a better match on the first selector beats any improvement on later selectors.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         ".input {$$gender :string}\n.input {$$count :number}\n.match $$gender $$count\nfemale one {{She has one new message.}}\nfemale *   {{She has {$$count} new messages.}}\n*      one {{They have one new message.}}\n*      *   {{They have {$$count} new messages.}}",
@@ -122,7 +122,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 `:offset` adds or subtracts a non-negative integer so a message can say "Ana and 2 others". Select on the original count for exact cases and on the offset value for the plural form of the remainder:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         ".input {$$count :number}\n.local $$rest = {$$count :offset subtract=1}\n.match $$count $$rest\n0 *   {{Nobody likes this.}}\n1 *   {{{$$name} likes this.}}\n* one {{{$$name} and one other like this.}}\n* *   {{{$$name} and {$$rest} others like this.}}",

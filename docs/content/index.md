@@ -69,7 +69,7 @@ next:
 
 A matcher lists variants by key. `0` is an exact number, `one` and `few` are the language's plural categories, and `*` is the fallback every matcher needs.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         ".input {$$count :number}\n.match $$count\n0   {{Your cart is empty.}}\none {{One item in your cart.}}\n*   {{{$$count} items in your cart.}}",
@@ -85,7 +85,7 @@ See [Selecting variants](./docs/matching.md) for ordinals, text keys, and severa
 
 The locale carries the user's territory and Unicode extensions. A `de-CH` user sees Swiss separators in a `de` message, and `-u-hc-h23` turns every time into a 24-hour clock.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
     let en: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
@@ -110,7 +110,7 @@ See [The Translator](./docs/translator.md) for the lookup chain and [Dates and t
 
 Translators put `{#link}` where the link belongs in their language. `format_to_parts` gives you the pieces, with markup options resolved.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let en: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     en.add("terms", r"Read the {#link href=$url}terms{/link} first.")?
@@ -131,7 +131,7 @@ See [Markup and parts](./docs/markup-and-parts.md) for a renderer.
 
 Formatting never panics and never returns nothing. What cannot be resolved shows as a fallback, and typed errors come back next to the text.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"Hello {$name}, you have {$n :number} messages.")?
     let formatter: bi18n.MessageFormatter = bi18n.MessageFormatter.new(bintl.parse_locale("en")?)
@@ -148,7 +148,7 @@ See [Errors and fallbacks](./docs/errors.md).
 
 Custom functions implement `service bi18n.CustomFunctions` and return a closed `bi18n.ResolvedValue` variant (`Custom(CustomValue)`), provided lexically with `provide`.
 
-```blood
+```rust
 layer ShoutFunctions: bi18n.CustomFunctions {
     pub fn call(
         name: str,

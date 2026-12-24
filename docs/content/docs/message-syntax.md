@@ -11,7 +11,7 @@ A message is a string in the MessageFormat 2 language: text with `{placeholders}
 
 Most messages are text and placeholders. `bi18n.Message.parse` checks the text and validates the data model, and `format` renders it for a locale.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"Hello, {$name}! You have {$count} new messages.")?
     let args: bi18n.Args = bi18n.Args.new().with_str("name", "Ana").with_i64("count", 1200i64)
@@ -52,7 +52,7 @@ A simple message cannot start with `.` or `{{`, because that starts a complex me
 
 A message starting with `.input`, `.local`, `.match`, or `{{` is complex. It has declarations followed by one body: a quoted pattern `{{ ... }}` or a `.match` matcher.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         ".input {$$when :datetime dateStyle=long}\n.local $$count = {$$items :integer}\n{{{$$count} items ship on {$$when}.}}",
@@ -89,7 +89,7 @@ Function names may be namespaced (`:my:money`). Put custom functions in your own
 
 `Message.parse` and `Bundle.add` fail with `ParseError` (`Bundle.add_json` collects them in [`LoadError`](./bundles.md#when-a-resource-is-wrong)). A `.Syntax` error carries the UTF-8 byte offset and what was expected:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer } {
     let err1: bi18n.ParseError = match (try bi18n.Message.parse(r"Hello {$name")) {
         .Err(e) => e
@@ -123,7 +123,7 @@ Parsing is the only stage where these errors occur. Once a `Message` exists, for
 
 `Message.syntax()` returns the parsed `MessageSyntax { declarations, body }`, where `body` is `Body.Pattern(Vec<PatternPart>)` or `Body.Matcher(Matcher)`. Use it for tooling such as extracting referenced variables:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer } {
     let message: bi18n.Message = bi18n.Message.parse(r"Hi {$name}, you have {$count :number} items.")?
     let .Pattern(pattern) = message.syntax().body else {

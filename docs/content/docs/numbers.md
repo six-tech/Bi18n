@@ -7,7 +7,7 @@ order: 70
 
 Number functions format using the message's locale: its digits, decimal and grouping separators, percent patterns, and currency patterns. All numeric formatting and CLDR data come from [BIntl](https://six-tech.github.io/BIntl/).
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"{$n :number}")?
     let args: bi18n.Args = bi18n.Args.new().with_f64("n", 1234567.5)
@@ -37,7 +37,7 @@ The last example applies the user's `-u-nu-` numbering-system preference ([The T
 
 Options accept literals or variables (except `select`, which must be a literal). An out-of-range value records `FormatError.BadOption` and is ignored.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let en: bi18n.MessageFormatter = bi18n.MessageFormatter.new(bintl.parse_locale("en")?)
     let n: bi18n.Args = bi18n.Args.new().with_f64("n", 1234.5678)
@@ -60,7 +60,7 @@ Options can also come from variables: `{$n :number minimumFractionDigits=$digits
 
 Numbers are exact decimals (`bintl.Number`), preserving all integer digits. Non-finite floats become `Value.String` and report `BadOperand`. For money, parse from text so no float is involved:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let price: bintl.Number = bintl.Number.parse("19.99")?
     let args: bi18n.Args = bi18n.Args.new().with_number("price", price)
@@ -75,7 +75,7 @@ Trailing zeros in input text are not kept unless you set `minimumFractionDigits`
 
 `:integer` rounds to a whole number, half away from zero (`2.5` -> `3`). It honors `minimumIntegerDigits`, `useGrouping`, `signDisplay`, and `select`, ignores fraction-digit options, and selects on the rounded value.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r".input {$n :integer} .match $n one {{one}} * {{other: {$n}}}")?
     let en: bintl.Locale = bintl.parse_locale("en")?
@@ -88,7 +88,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 The operand is a fraction (`0.256` -> `26%`). Default fraction digits are `0`, and other `:number` options except `style` apply.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let rounded: bi18n.Message = bi18n.Message.parse(r"{$n :percent}")?
     let precise: bi18n.Message = bi18n.Message.parse(r"{$n :percent maximumFractionDigits=1}")?
@@ -105,7 +105,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 `:currency` requires `currency` and expects the amount in major units (dollars, not cents).
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"{$amount :currency currency=EUR}")?
     let args: bi18n.Args = bi18n.Args.new().with_f64("amount", 1234.5)
@@ -128,7 +128,7 @@ What to know:
 
 `:offset` adds or subtracts a non-negative integer before formatting or selection. Pass exactly one of `add` or `subtract`.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"{$n :offset add=1} {$n :offset subtract=3}")?
     let text: str = message.format(bintl.parse_locale("en")?, bi18n.Args.new().with_i64("n", 41i64))

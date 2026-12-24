@@ -28,7 +28,7 @@ blood pkg add github:six-tech/BIntl@v0.1.2 --path pkg/bintl
 
 Or declare the dependencies in your `package.blood`:
 
-```blood
+```rust
 Package {
     name: "my_app"
     version: "0.1.0"
@@ -60,7 +60,7 @@ Bi18n uses Blood's effect/service system instead of global registries or feature
 
 A `Bundle` holds one language's messages, a `Translator` picks the bundle for the user's locale, and `Args` carries the values a message formats.
 
-```blood
+```rust
 namespace app
 
 pub fn run() -> () needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, bi18n.LoadError } {

@@ -7,7 +7,7 @@ order: 90
 
 A `Bundle` holds one locale's compiled messages indexed by dotted id. Build one per locale from JSON text read by your application (`std.sys.Fs`, embedded strings, or HTTP), then register it on a [`Translator`](./translator.md). `bi18n` itself has `caps: []` and performs no I/O.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer } {
     let bundle: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     bundle.add_json(r#"{
@@ -57,7 +57,7 @@ In Blood source, raw strings (`r#"..."#`) avoid escaping double quotes and `$` i
 
 Prefixes let you organize one JSON file per feature namespace:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer } {
     let bundle: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     bundle.add_json_with_prefix("checkout", r#"{ "title": "Checkout", "pay": "Pay {$amount :currency currency=EUR}" }"#)?
@@ -72,7 +72,7 @@ provide { bi18n.IdentityNormalizer } {
 
 `get(id)` returns `Option<Message>`, which can also format standalone:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let bundle: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     bundle.add("hello", r"Hello, {$name}!")?
@@ -85,7 +85,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 `add_json` validates the entire JSON document first. Once the document is valid JSON with an object root, it keeps every valid message even when siblings fail, then fails with `LoadError.Messages` listing the skipped entries:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer } {
     let bundle: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     let err: bi18n.LoadError = match (try bundle.add_json(r#"{ "ok": "Fine", "broken": "{$x", "count": 3 }"#)) {

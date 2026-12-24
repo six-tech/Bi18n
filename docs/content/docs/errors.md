@@ -7,7 +7,7 @@ order: 120
 
 A translation bug should never blank out a screen. `Translator.format`, `Message.format`, and `MessageFormatter.format` always return text: anything that cannot resolve displays as a **fallback**, while typed errors are recorded alongside the output.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"Hello {$name}, you have {$n :number} messages.")?
     let formatter: bi18n.MessageFormatter = bi18n.MessageFormatter.new(bintl.parse_locale("en")?)
@@ -62,7 +62,7 @@ A failing selector still picks the `*` fallback variant and appends `FormatError
 
 `try_format` succeeds only when the message exists and produces zero `FormatError` entries:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let bundle: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     bundle.add("price", r"Price: {$amount :currency currency=EUR}")?
@@ -88,7 +88,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 ### Logging errors while returning fallback text
 
-```blood
+```rust
 pub fn tr_logged(tr: bi18n.Translator, id: str, a: bi18n.Args) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, std.sys.Stdio } {
     match (try tr.try_format(id, a)) {
         .Ok(text) => text

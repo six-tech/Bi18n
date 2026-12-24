@@ -7,7 +7,7 @@ order: 60
 
 A function transforms an operand into formatted text and, optionally, variant selection preferences. Write it after the operand in a placeholder: `{$count :number}`, `{$when :date style=long}`. `bi18n` dispatches nine built-in functions directly through `enum BuiltinFunction` with zero heap closures.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"{$count} {$count :integer} {$ratio :percent} {$text :number}")?
     let args: bi18n.Args = bi18n.Args.new()
@@ -79,7 +79,7 @@ Options follow the function name as `name=value` (literal or variable). Unknown 
 
 Declared variables retain their resolved options so subsequent functions build on them:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         ".input {$$price :number minimumFractionDigits=2}\n.local $$next = {$$price :offset add=1}\n{{{$$price} then {$$next}}}",
@@ -101,7 +101,7 @@ Every function accepts the reserved `u:` options:
 | `u:dir=ltr\|rtl\|auto\|inherit` | Overrides the value's writing direction for [bidi isolation](./bidi.md). |
 | `u:id=name` | Accepted for compatibility and ignored. |
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"{$n :number} / {$n :number u:locale=en}")?
     let args: bi18n.Args = bi18n.Args.new().with_f64("n", 1234.5)

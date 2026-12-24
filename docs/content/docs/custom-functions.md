@@ -7,7 +7,7 @@ order: 130
 
 When the nine built-in functions do not cover a format your app needs (money in cents, a file size, a bucketed selector), implement a `layer` for `service bi18n.CustomFunctions`. Instead of a heap-allocated `FunctionRegistry` or dynamic trait objects, `bi18n` uses Blood's lexical `provide` mechanism and a closed `ResolvedValue` enum.
 
-```blood
+```rust
 layer ShoutFunctions: bi18n.CustomFunctions {
     pub fn call(
         name: str,
@@ -70,7 +70,7 @@ Use a namespace prefix of your own (`my:`) so function names never collide with 
 
 `CustomValue` is a plain value struct carrying structured fields without boxing or `unsafe`:
 
-```blood
+```rust
 pub struct CustomValue {
     pub tag: str
     pub payload: str
@@ -97,7 +97,7 @@ Inside `CustomFunctions.call`, prefer `options.raw_text(name)` over `options.tex
 
 A custom function can call `bintl` formatters directly using `ctx.locale()` (for example, shifting integer cents by `e-2` with exact decimal parsing):
 
-```blood
+```rust
 layer CentsFunctions: bi18n.CustomFunctions {
     pub fn call(
         name: str,
@@ -145,7 +145,7 @@ provide { bi18n.IdentityNormalizer, CentsFunctions, bintl.GregorianCalendar } {
 
 Implement `select_custom` to match keys in `.match`. Return `.Some(indices)` ordered best-first, `.Some([])` to match only `*` without an error, or `.None` to report `FormatError.BadSelector`:
 
-```blood
+```rust
 layer BucketFunctions: bi18n.CustomFunctions {
     pub fn call(
         name: str,
@@ -213,7 +213,7 @@ provide { bi18n.IdentityNormalizer, BucketFunctions, bintl.GregorianCalendar } {
 
 Because `ResolvedValue` is a closed enum, match on it directly — no downcasting is required:
 
-```blood
+```rust
 pub fn digits(value: bi18n.Value) -> Option<str> {
     match value {
         .Number(number) => .Some(number.to_str())

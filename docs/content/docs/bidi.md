@@ -9,7 +9,7 @@ When a Hebrew name sits inside an English sentence, or a number inside an Arabic
 
 Isolation is **off by default** (`BidiIsolation.None`). Enable it on a `MessageFormatter` or `Translator`:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(r"{$name} has {$points :number} points")?
     let args: bi18n.Args = bi18n.Args.new().with_str("name", "שלום").with_i64("points", 5i64)
@@ -36,7 +36,7 @@ With `BidiIsolation.Default`, wrapping depends on the value's direction and the 
 
 Fallbacks (`{$name}`) are never wrapped. Isolates are included in `Part.Value.text` when calling `format_to_parts`.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let ar: bi18n.MessageFormatter = bi18n.MessageFormatter.new(bintl.parse_locale("ar")?)
         .with_bidi_isolation(.Default)
@@ -49,7 +49,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 The `u:dir` option on any function accepts `ltr`, `rtl`, `auto` (FSI), or `inherit` (default):
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let ar: bi18n.MessageFormatter = bi18n.MessageFormatter.new(bintl.parse_locale("ar")?)
         .with_bidi_isolation(.Default)
@@ -65,7 +65,7 @@ Invalid values report `FormatError.BadOption` and behave as `inherit`. `u:dir` i
 
 Isolation protects individual placeholders; it does not set the container direction. Ask [BIntl](https://six-tech.github.io/BIntl/) for the locale's writing direction:
 
-```blood
+```rust
 assert bintl.direction(bintl.parse_locale("ar")?) == .Rtl
 assert bintl.direction(bintl.parse_locale("hr")?).as_str() == "ltr"
 ```

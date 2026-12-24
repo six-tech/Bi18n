@@ -18,7 +18,7 @@ Documentation: https://six-tech.github.io/Bi18n/
 
 Standalone builds and releases resolve `bintl` via the pinned Git tag in `pkg/bi18n/package.blood`:
 
-```blood
+```rust
 Dep {
     name: "bintl"
     source: .Git { url: "https://github.com/six-tech/BIntl.git", tag: "v0.1.2", path: "pkg/bintl" }

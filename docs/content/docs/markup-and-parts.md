@@ -9,7 +9,7 @@ Translators decide where emphasis and links belong inside a sentence, and word o
 
 ## Markup in a message
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let bundle: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     bundle.add_json(r#"{ "terms": "Read the {#link href=$url}terms{/link} first." }"#)?
@@ -34,7 +34,7 @@ Names can be bare (`b`, `link`) or namespaced (`html:img`). Options are `name=va
 
 `Translator.format_to_parts(id, args)` returns `Option<Formatted<Vec<Part>>>`: `.None` when no bundle contains the message, otherwise the parts and any `FormatError` entries. For a single message, call `MessageFormatter.format_to_parts(msg, args)`.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let bundle: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     bundle.add_json(r#"{ "terms": "Read the {#link href=$url}terms{/link} first." }"#)?
@@ -71,7 +71,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 Match only known markup names, ignore unknown ones, and escape text and attribute values. Here is a minimal HTML renderer:
 
-```blood
+```rust
 priv fn escape_html(text: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     for i in 0u64..text.len() {

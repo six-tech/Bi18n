@@ -7,7 +7,7 @@ order: 80
 
 `:date`, `:time`, and `:datetime` format wall times in the message's locale: month and weekday names, field ordering, clock convention, and calendar. Provide `bintl.CalendarSystem` (such as `bintl.GregorianCalendar`) when formatting messages that use date/time functions.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let when: bintl.DateTime = bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?
     let args: bi18n.Args = bi18n.Args.new().with_datetime("when", when)
@@ -37,7 +37,7 @@ The separator must be `T` (or `t`). Strings with a zone suffix (`Z`, `+01:00`), 
 
 `bintl.DateTime` represents a wall clock with no time zone or offset. Convert instants to the user's local offset before formatting:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     // 2026-10-27T15:45:00Z, shown in UTC+1 (+3600 seconds).
     let local: bintl.DateTime = bintl.DateTime.from_unix_millis(1793115900000i64, 3600i32)?
@@ -55,7 +55,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 | `length` | Same values; `style` wins when both are supplied | |
 | `fields` | `year-month-day`, `year-month-day-weekday`, `month-day`, `month-day-weekday`, `day`, `day-weekday`, `weekday`, `month`, `year-month`, `year` | `year-month-day` |
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let args: bi18n.Args = bi18n.Args.new().with_datetime("d", bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?)
     let en: bintl.Locale = bintl.parse_locale("en-US")?
@@ -78,7 +78,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 | `hour12` | `true` (12-hour clock), `false` (24-hour clock) | locale's clock |
 | `hourCycle` | `h11`, `h12`, `h23`, `h24` (overrides `hour12`) | locale's clock |
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let args: bi18n.Args = bi18n.Args.new().with_datetime("t", bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?)
 
@@ -107,7 +107,7 @@ A `-u-hc-` extension on the locale sets the default clock for every time in the 
 
 With neither date nor time options, `:datetime` outputs a medium date plus a minute-precision time. With only date options it formats only the date; with only time options only the time; with both, both:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let args: bi18n.Args = bi18n.Args.new().with_datetime("d", bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?)
 

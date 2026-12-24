@@ -55,7 +55,7 @@ blood test --release --all-reaching
 
 Format with a known locale and assert `formatted.errors.is_empty()`, so a bad option or missing argument fails immediately rather than silently rendering a fallback:
 
-```blood
+```rust
 priv fn render_clean(tag: str, source: str, a: bi18n.Args) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, bi18n.ParseError } {
     let msg: bi18n.Message = bi18n.Message.parse(source)?
     let formatted: bi18n.Formatted<str> = bi18n.MessageFormatter.new(bintl.parse_locale(tag)?).format(msg, a)
@@ -72,7 +72,7 @@ test "greeting_renders_cleanly" {
 
 ### Testing plural forms per language
 
-```blood
+```rust
 test "croatian_cart_plurals" {
     provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
         let artikli: bi18n.Message = bi18n.Message.parse(

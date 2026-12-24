@@ -15,7 +15,7 @@ blood pkg add github:six-tech/Bi18n@v0.1.2 --path pkg/bi18n
 
 Or in `package.blood`:
 
-```blood
+```rust
 Dep {
     name: "bi18n"
     source: .Git { url: "https://github.com/six-tech/Bi18n.git", tag: "v0.1.2", path: "pkg/bi18n" }

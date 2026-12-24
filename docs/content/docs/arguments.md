@@ -7,7 +7,7 @@ order: 110
 
 `Args` holds the named values passed when formatting a message. Keys are variable names without `$`, and each entry is a `bi18n.Value`.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer } {
     let price: bintl.Number = bintl.Number.parse("19.99")?
     let due: bintl.DateTime = bintl.DateTime.date(2026i32, 10u8, 27u8)?
@@ -71,7 +71,7 @@ Pass `bintl.DateTime` or an ISO 8601 local date/time string and format with `:da
 
 `Value.from_bool(flag)` converts `true` to `.String("true")` and `false` to `.String("false")`. For readable selectors, you can also pass explicit domain strings such as `"on"` / `"off"`:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let message: bi18n.Message = bi18n.Message.parse(
         r".input {$state :string} .match $state on {{Notifications are on.}} * {{Notifications are off.}}",
@@ -86,7 +86,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 
 `Value.Resolved` wraps the closed `ResolvedValue` enum directly—no heap trait object or `Arc` is needed:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let ready: bi18n.ResolvedValue = .Text("ready")
     let a: bi18n.Args = bi18n.Args.new().with("state", bi18n.Value.from_resolved(move ready))

@@ -7,7 +7,7 @@ order: 100
 
 A `Translator` holds your bundles, the active user locale, optional intermediate fallback locales, and a default locale. `format(id, args)` selects the first matching bundle in the lookup chain and formats the message. Switch languages at runtime with `set_locale`.
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let en: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     en.add_json(r#"{ "hello": "Hello", "bye": "Goodbye" }"#)?
@@ -56,7 +56,7 @@ flowchart TB
 | `zh-TW` | `en` (different script) |
 | `fr` | `en` |
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer } {
     let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
     for tag in ["en", "de", "de-AT"] {
@@ -76,7 +76,7 @@ provide { bi18n.IdentityNormalizer } {
 
 `set_fallbacks` inserts intermediate locales between the user's locale and the default (for example, Catalan falling back to Spanish before English):
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
     let en: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
@@ -97,7 +97,7 @@ provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCale
 - If the matched bundle has the same `language` as the user's locale, the **user's full locale** formats numbers, dates, and plurals (`de` message for `de-CH` formats `1234.5` as `1'234.5`).
 - Otherwise, the **bundle's locale** is used with the user's `-u-` preferences copied over (an English fallback message for an `it-u-nu-arab` user keeps English separators with Arabic-Indic digits).
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
     for tag in ["en", "de"] {
@@ -131,7 +131,7 @@ Unicode `-u-` extensions on the locale tag travel through fallback resolution an
 
 When no bundle in the chain contains `id`, `format` returns `id` by default (`MissingMessage.Id`). Switch to empty output with `tr.set_missing_message(.Empty)`:
 
-```blood
+```rust
 provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
     let tr: bi18n.Translator = bi18n.Translator.new(bintl.parse_locale("en")?)
     assert tr.format("cart.title", bi18n.Args.new()) == "cart.title"
