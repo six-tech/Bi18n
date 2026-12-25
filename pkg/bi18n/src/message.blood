@@ -31,7 +31,7 @@ pub fn Message.arguments(msg: Message) -> Vec<str> needs { Normalizer } {
 }
 
 /// Formats `msg` for `locale` with default no bidi isolation (non-aborting).
-pub fn Message.format(msg: Message, locale: bintl.Locale, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+pub fn Message.format(msg: Message, locale: bintl.Locale, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     MessageFormatter.new(locale).format(msg, args).text
 }
 
@@ -167,7 +167,7 @@ pub fn MessageFormatter.locale(fmt: MessageFormatter) -> bintl.Locale {
 }
 
 /// Formats `msg` to text; markup leaves no text. Non-aborting.
-pub fn MessageFormatter.format(fmt: MessageFormatter, msg: Message, args: Args) -> Formatted<str> needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+pub fn MessageFormatter.format(fmt: MessageFormatter, msg: Message, args: Args) -> Formatted<str> needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     let parts_res: Formatted<Vec<Part>> = fmt.format_to_parts(msg, args)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     for part in parts_res.text {
@@ -190,7 +190,7 @@ pub fn MessageFormatter.format(fmt: MessageFormatter, msg: Message, args: Args) 
 }
 
 /// Formats `msg` into structured `Part`s. Non-aborting.
-pub fn MessageFormatter.format_to_parts(fmt: MessageFormatter, msg: Message, args: Args) -> Formatted<Vec<Part>> needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+pub fn MessageFormatter.format_to_parts(fmt: MessageFormatter, msg: Message, args: Args) -> Formatted<Vec<Part>> needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     let run: FormatRun = FormatRun {
         locale: fmt.locale.clone()
         bidi: fmt.bidi
@@ -363,7 +363,7 @@ priv fn FormatRun.eval_u_options(
     (dir, loc_override)
 }
 
-priv fn FormatRun.eval_expression(mut run: FormatRun, expr: Expression) -> Resolution needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+priv fn FormatRun.eval_expression(mut run: FormatRun, expr: Expression) -> Resolution needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     let has_op: bool = false
     let op_is_fb: bool = false
     let op_val: Value = .String("")
@@ -479,7 +479,7 @@ priv fn FormatRun.eval_expression(mut run: FormatRun, expr: Expression) -> Resol
     }
 }
 
-priv fn FormatRun.eval_placeholder(mut run: FormatRun, expr: Expression) -> Part needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+priv fn FormatRun.eval_placeholder(mut run: FormatRun, expr: Expression) -> Part needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     let value: Value = .String("")
     let function: Option<str> = .None
     let direction: ValueDirection = .Inherit
@@ -532,7 +532,7 @@ priv fn FormatRun.eval_placeholder(mut run: FormatRun, expr: Expression) -> Part
     }
 }
 
-priv fn FormatRun.isolate(run: FormatRun, text: str, dir: ValueDirection, resolved: ResolvedValue) -> str {
+priv fn FormatRun.isolate(run: FormatRun, text: str, dir: ValueDirection, resolved: ResolvedValue) -> str needs { bintl.LocaleDataProvider } {
     if run.bidi == .None {
         return text.clone()
     }

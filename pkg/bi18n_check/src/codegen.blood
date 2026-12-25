@@ -244,7 +244,7 @@ pub fn generate_blood(catalog: Catalog, settings: Settings, options: CodegenOpti
             out.push_str(": ")
             out.push_str(params[i].param_type.to_blood_type())
         }
-        out.push_str(") -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {\n")
+        out.push_str(") -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {\n")
         if params.is_empty() {
             out.push_str("    bi18n.t0(tr, \"")
             push_escaped_blood_str(mut out, id)

@@ -364,7 +364,7 @@ priv fn read_case_props(mut obj: std.json.Cursor, base: CaseProps) -> CaseProps 
     p
 }
 
-priv fn check_conformance_file(path: str) -> (u64, u64, Vec<str>) needs { std.sys.Fs, Normalizer, CustomFunctions, bintl.CalendarSystem } fails { std.sys.IoError, std.Malformed, std.json.Bad, bintl.IntlError } {
+priv fn check_conformance_file(path: str) -> (u64, u64, Vec<str>) needs { std.sys.Fs, Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } fails { std.sys.IoError, std.Malformed, std.json.Bad, bintl.IntlError } {
     let content: str = std.sys.Fs.read_text(path)?
     let bytes: Vec<u8> = std.bytes.of_str(content)
     let root1: std.json.Cursor = std.json.Cursor.new(bytes.view_of())
@@ -483,7 +483,7 @@ priv fn collect_conformance_files() -> Vec<str> needs { std.sys.Fs } fails { std
 }
 
 test "the_working_groups_suite_passes" {
-    provide { std.sys.SystemFs, std.sys.SystemStdio, IdentityNormalizer, ConformanceFunctions, bintl.GregorianCalendar } {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, IdentityNormalizer, ConformanceFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let files: Vec<str> = collect_conformance_files()?
         assert files.len() == 16u64
         let total_ran: u64 = 0u64

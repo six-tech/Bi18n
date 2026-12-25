@@ -264,7 +264,7 @@ pub fn call_builtin_function(
     mut ctx: FunctionContext,
     operand: Option<Value>,
     options: Options,
-) -> ResolvedValue needs { CustomFunctions, bintl.CalendarSystem } fails { FunctionError } {
+) -> ResolvedValue needs { CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } fails { FunctionError } {
     match func {
         .String => eval_string_function(ctx, operand)?
         .Number => .Number(eval_number_function(.Number, mut ctx, operand, options)?)
@@ -290,7 +290,7 @@ pub fn ResolvedValue.format(val: ResolvedValue) -> str needs { CustomFunctions }
 }
 
 /// Returns the known writing direction of `val`, or `.None` when unknown (including plain text).
-pub fn ResolvedValue.direction(val: ResolvedValue) -> Option<bintl.Direction> {
+pub fn ResolvedValue.direction(val: ResolvedValue) -> Option<bintl.Direction> needs { bintl.LocaleDataProvider } {
     match val {
         .Text(_) => .None
         .FallbackText => .None

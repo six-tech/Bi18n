@@ -22,13 +22,13 @@ version_group = "bi18n"
 git_tag_enable = true
 
 [[package]]
-name = "bi18n.nfc"
+name = "bi18n_nfc"
 version_group = "bi18n"
 
 [[package]]
-name = "bi18n.check"
+name = "bi18n_check"
 version_group = "bi18n"
 
 [[package]]
-name = "bi18n.formats"
+name = "bi18n_formats"
 version_group = "bi18n"

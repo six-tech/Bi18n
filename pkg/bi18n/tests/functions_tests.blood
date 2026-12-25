@@ -1,6 +1,6 @@
 namespace bi18n
 
-priv fn fmt_ok(tag: str, source: str, a: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, ParseError } {
+priv fn fmt_ok(tag: str, source: str, a: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } fails { bintl.IntlError, ParseError } {
     let formatted: Formatted<str> = MessageFormatter.new(bintl.parse_locale(tag)?).format(Message.parse(source)?, a)
     assert formatted.errors.is_empty()
     formatted.text
@@ -45,7 +45,7 @@ priv layer ShoutFunctions: CustomFunctions {
 }
 
 test "number_options" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let n: Args = Args.new().with_f64("n", 1234.5678)
         assert fmt_ok("en", r"{$n :number}", n)? == "1,234.568"
         assert fmt_ok("de", r"{$n :number maximumFractionDigits=1}", n)? == "1.234,6"
@@ -59,7 +59,7 @@ test "number_options" {
 }
 
 test "percent_and_currency" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         assert fmt_ok("en", r"{$n :percent}", Args.new().with_f64("n", 0.256))? == "26%"
         assert fmt_ok("en", r"{$n :number style=percent}", Args.new().with_f64("n", 0.5))? == "50%"
         assert fmt_ok("de-DE", r"{$n :currency currency=EUR}", Args.new().with_f64("n", 9.5))? == "9,50\u{a0}€"
@@ -68,7 +68,7 @@ test "percent_and_currency" {
 }
 
 test "dates_and_times" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let dt: bintl.DateTime = bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?
         let when: Args = Args.new().with_datetime("when", dt)
         assert fmt_ok("en-US", r"{$when :date}", when)? == "Oct 27, 2026"
@@ -85,7 +85,7 @@ test "dates_and_times" {
 }
 
 test "bad_operands_fall_back_and_bad_options_are_ignored" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let fmt: MessageFormatter = MessageFormatter.new(bintl.parse_locale("en")?)
         let r1: Formatted<str> = fmt.format(
             Message.parse(r"{$n :number} {|2026-13-01| :date}")?,
@@ -113,7 +113,7 @@ test "bad_operands_fall_back_and_bad_options_are_ignored" {
 }
 
 test "offset_adds_and_subtracts" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         assert fmt_ok("en", "{41 :offset add=1}", Args.new())? == "42"
         assert fmt_ok(
             "en",
@@ -133,7 +133,7 @@ test "offset_adds_and_subtracts" {
 }
 
 test "an_apps_own_functions" {
-    provide { IdentityNormalizer, ShoutFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, ShoutFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let fmt: MessageFormatter = MessageFormatter.new(bintl.parse_locale("en")?)
         let msg: Message = Message.parse(r"{$x :my:shout mark=|!|}")?
         assert fmt.format(msg, Args.new().with_str("x", "hey")).text == "HEY!"

@@ -1,12 +1,12 @@
 /// Catalog validator and typed Blood wrapper codegen for bi18n (port of dxn_i18n_macros v0.1.2).
 Package {
-    name: "bi18n.check"
-    version: "0.1.2"
+    name: "bi18n_check"
+    version: "0.1.3"
     caps: [.Fs]
     test_caps: [.Fs, .Env, .Stdio]
     deps: [
         Dep { name: "bi18n" }
-        Dep { name: "bi18n.nfc" }
+        Dep { name: "bi18n_nfc" }
         Dep { name: "toml", source: .Blood }
     ]
 }

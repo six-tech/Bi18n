@@ -6,7 +6,7 @@ priv fn make_bundle(tag: str, json: str) -> Bundle needs { Normalizer } fails { 
     b
 }
 
-priv fn make_translator() -> Translator needs { Normalizer } fails { bintl.IntlError, LoadError } {
+priv fn make_translator() -> Translator needs { Normalizer, bintl.LocaleDataProvider } fails { bintl.IntlError, LoadError } {
     let tr: Translator = Translator.new(bintl.parse_locale("en")?)
     tr.add_bundle(make_bundle("en", r#"{"hello": "Hello", "only_en": "English", "price": "{$p :number}"}"#)?)
     tr.add_bundle(make_bundle("de", r#"{"hello": "Hallo", "only_de": "Deutsch", "price": "{$p :number}"}"#)?)
@@ -54,7 +54,7 @@ test "bad_messages_are_listed_and_the_rest_kept" {
 }
 
 test "lookup_walks_region_parent_fallbacks_and_default" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = make_translator()?
         tr.set_locale(bintl.parse_locale("de-AT")?)
         let chain: Vec<bintl.Locale> = tr.lookup_chain()
@@ -77,7 +77,7 @@ test "lookup_walks_region_parent_fallbacks_and_default" {
 }
 
 test "values_format_in_the_users_region_or_the_bundles_language" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = make_translator()?
         let a: Args = Args.new().with_f64("p", 1234.5)
         tr.set_locale(bintl.parse_locale("de-CH")?)
@@ -88,7 +88,7 @@ test "values_format_in_the_users_region_or_the_bundles_language" {
 }
 
 test "missing_messages_and_errors" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = make_translator()?
         assert tr.format("nope", Args.new()) == "nope"
         tr.set_missing_message(.Empty)
@@ -109,7 +109,7 @@ test "missing_messages_and_errors" {
 }
 
 test "bundles_of_one_locale_merge" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = Translator.new(bintl.parse_locale("en")?)
         tr.add_bundle(make_bundle("en", r#"{"a": "A"}"#)?)
         tr.add_bundle(make_bundle("en", r#"{"b": "B"}"#)?)
@@ -127,7 +127,7 @@ test "doctest_bundle_add_json" {
 }
 
 test "doctest_translator_fallback" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let en: Bundle = Bundle.new(bintl.parse_locale("en")?)
         en.add_json(r#"{ "hello": "Hello, {$name}!", "bye": "Goodbye!" }"#)?
         let de: Bundle = Bundle.new(bintl.parse_locale("de")?)

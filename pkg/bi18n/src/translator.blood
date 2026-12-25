@@ -81,7 +81,7 @@ pub fn Translator.version(tr: Translator) -> u64 {
 
 /// Replaces the bundle for `bundle.locale()` (matched by canonical locale core), or appends it if new.
 /// Rebuilds the lookup chain, returns the sorted diff, and bumps `version` iff the catalog changed.
-pub fn Translator.replace_locale_bundle(mut tr: Translator, move bundle: Bundle) -> ReloadDiff {
+pub fn Translator.replace_locale_bundle(mut tr: Translator, move bundle: Bundle) -> ReloadDiff needs { bintl.LocaleDataProvider } {
     let loc: bintl.Locale = bundle.locale()
     match tr.find_locale_slot(loc) {
         .Some(idx) => {
@@ -110,7 +110,7 @@ pub fn Translator.replace_locale_bundle(mut tr: Translator, move bundle: Bundle)
 
 /// Merges `overlay` into the matching locale slot (by canonical locale core), or appends it if new.
 /// Rebuilds the lookup chain, returns the sorted diff, and bumps `version` iff the catalog changed.
-pub fn Translator.merge_bundle(mut tr: Translator, move overlay: Bundle) -> ReloadDiff {
+pub fn Translator.merge_bundle(mut tr: Translator, move overlay: Bundle) -> ReloadDiff needs { bintl.LocaleDataProvider } {
     let loc: bintl.Locale = overlay.locale()
     match tr.find_locale_slot(loc) {
         .Some(idx) => {
@@ -137,12 +137,12 @@ pub fn Translator.merge_bundle(mut tr: Translator, move overlay: Bundle) -> Relo
 }
 
 /// Prefixes `overlay`'s message ids with `prefix` and merges it into the matching locale slot.
-pub fn Translator.merge_bundle_with_prefix(mut tr: Translator, prefix: str, move overlay: Bundle) -> ReloadDiff {
+pub fn Translator.merge_bundle_with_prefix(mut tr: Translator, prefix: str, move overlay: Bundle) -> ReloadDiff needs { bintl.LocaleDataProvider } {
     tr.merge_bundle(overlay.with_prefix(prefix))
 }
 
 /// Adds `bundle`, merging into an existing bundle if the locale already exists.
-pub fn Translator.add_bundle(mut tr: Translator, move bundle: Bundle) {
+pub fn Translator.add_bundle(mut tr: Translator, move bundle: Bundle) needs { bintl.LocaleDataProvider } {
     let _diff: ReloadDiff = tr.merge_bundle(move bundle)
 }
 
@@ -175,7 +175,7 @@ pub fn Translator.locale(tr: Translator) -> bintl.Locale {
 }
 
 /// Sets the active user locale and rebuilds the lookup chain when changed.
-pub fn Translator.set_locale(mut tr: Translator, move locale: bintl.Locale) {
+pub fn Translator.set_locale(mut tr: Translator, move locale: bintl.Locale) needs { bintl.LocaleDataProvider } {
     if tr.locale != locale {
         tr.locale = locale
         tr.relink()
@@ -189,7 +189,7 @@ pub fn Translator.default_locale(tr: Translator) -> bintl.Locale {
 }
 
 /// Sets intermediate fallback locales tried after the active locale and before default.
-pub fn Translator.set_fallbacks(mut tr: Translator, move fallbacks: Vec<bintl.Locale>) {
+pub fn Translator.set_fallbacks(mut tr: Translator, move fallbacks: Vec<bintl.Locale>) needs { bintl.LocaleDataProvider } {
     if tr.fallbacks != fallbacks {
         tr.fallbacks = fallbacks
         tr.relink()
@@ -236,7 +236,7 @@ pub fn Translator.has_message(tr: Translator, locale: bintl.Locale, id: str) -> 
 }
 
 /// Formats `id` with `args`; missing messages obey `MissingMessage` and errors render fallbacks.
-pub fn Translator.format(tr: Translator, id: str, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+pub fn Translator.format(tr: Translator, id: str, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     match (try tr.try_format(id, args)) {
         .Ok(text) => text
         .Err(.Format { text, .. }) => text
@@ -248,7 +248,7 @@ pub fn Translator.format(tr: Translator, id: str, args: Args) -> str needs { Nor
 }
 
 /// Formats `id` with `args`, failing with `TranslateError` if missing or formatted with errors.
-pub fn Translator.try_format(tr: Translator, id: str, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } fails { TranslateError } {
+pub fn Translator.try_format(tr: Translator, id: str, args: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } fails { TranslateError } {
     let .Some(b_idx) = tr.find_bundle_index(id) else {
         fail .Missing(id.clone())
     }
@@ -270,7 +270,7 @@ pub fn Translator.try_format(tr: Translator, id: str, args: Args) -> str needs {
 }
 
 /// Formats `id` as `Part`s, returning `.None` if no bundle in the chain defines `id`.
-pub fn Translator.format_to_parts(tr: Translator, id: str, args: Args) -> Option<Formatted<Vec<Part>>> needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+pub fn Translator.format_to_parts(tr: Translator, id: str, args: Args) -> Option<Formatted<Vec<Part>>> needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     let .Some(b_idx) = tr.find_bundle_index(id) else { return .None }
     let b: Bundle = tr.bundles[b_idx]
     let .Some(msg) = b.get(id) else { return .None }
@@ -320,7 +320,7 @@ priv fn same_locale_core(a: bintl.Locale, b: bintl.Locale) -> bool {
     a.language == b.language && a.script == b.script && a.territory == b.territory
 }
 
-priv fn push_chain_for(target: bintl.Locale, available: [bintl.Locale], mut chain: Vec<u64>) {
+priv fn push_chain_for(target: bintl.Locale, available: [bintl.Locale], mut chain: Vec<u64>) needs { bintl.LocaleDataProvider } {
     let req: Vec<bintl.Locale> = []
     req.push(target.clone())
     let step: Option<bintl.Locale> = .Some(bintl.negotiate(req, available, unknown_locale()))
@@ -356,7 +356,7 @@ priv fn push_chain_for(target: bintl.Locale, available: [bintl.Locale], mut chai
     }
 }
 
-priv fn Translator.relink(mut tr: Translator) {
+priv fn Translator.relink(mut tr: Translator) needs { bintl.LocaleDataProvider } {
     let available: Vec<bintl.Locale> = tr.available_locales()
     let chain: Vec<u64> = []
     push_chain_for(tr.locale, available, mut chain)

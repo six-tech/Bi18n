@@ -22,7 +22,7 @@ test "reload_diff_helpers_empty_and_counts" {
 }
 
 test "bundle_with_prefix_and_noop_empty_prefix" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let base: Bundle = make_reload_bundle(
             "en",
             r#"{"title": "Save", "btn": {"ok": "OK"}, "items": ".input {$n :number} .match $n one {{One item}} * {{{$n} items}}"}"#,
@@ -87,7 +87,7 @@ test "bundle_merge_diff_classifies_added_changed_and_skips_identical" {
 }
 
 test "replace_locale_bundle_diff_removes_stale_keys_and_gates_version" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let en: bintl.Locale = bintl.parse_locale("en")?
         let tr: Translator = Translator.new(en)
         assert tr.version() == 0u64
@@ -138,7 +138,7 @@ test "replace_locale_bundle_diff_removes_stale_keys_and_gates_version" {
 }
 
 test "replace_locale_bundle_inserts_new_locale_and_relinks_chain" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = Translator.new(bintl.parse_locale("en")?)
         tr.add_bundle(make_reload_bundle("en", r#"{"greet": "Hello", "only_en": "English"}"#)?)
         tr.set_locale(bintl.parse_locale("de-AT")?)
@@ -174,7 +174,7 @@ test "replace_locale_bundle_inserts_new_locale_and_relinks_chain" {
 }
 
 test "merge_bundle_and_prefixed_extension_overlays_with_app_override" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = Translator.new(bintl.parse_locale("en")?)
         assert tr.version() == 0u64
 
@@ -235,7 +235,7 @@ test "merge_bundle_and_prefixed_extension_overlays_with_app_override" {
 }
 
 test "has_message_exact_locale_vs_contains_and_available_locale_tags" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let en: bintl.Locale = bintl.parse_locale("en")?
         let de: bintl.Locale = bintl.parse_locale("de")?
         let de_at: bintl.Locale = bintl.parse_locale("de-AT")?
@@ -280,7 +280,7 @@ test "has_message_exact_locale_vs_contains_and_available_locale_tags" {
 }
 
 test "translator_version_gates_every_mutator_on_actual_change" {
-    provide { IdentityNormalizer } {
+    provide { IdentityNormalizer, bintl.LocaleDataProvider.Core } {
         let en: bintl.Locale = bintl.parse_locale("en")?
         let de: bintl.Locale = bintl.parse_locale("de")?
         let fr: bintl.Locale = bintl.parse_locale("fr")?

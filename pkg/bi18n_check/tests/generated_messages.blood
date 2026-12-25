@@ -2,26 +2,26 @@
 namespace bi18n_check
 
 /// Formats message `cart.items`.
-pub fn t_cart_items(tr: bi18n.Translator, count: bintl.Number) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {
+pub fn t_cart_items(tr: bi18n.Translator, count: bintl.Number) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     bi18n.t(tr, "cart.items", [
         bi18n.arg_num("count", count.clone())
     ])
 }
 
 /// Formats message `checkout.title`.
-pub fn t_checkout_title(tr: bi18n.Translator) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {
+pub fn t_checkout_title(tr: bi18n.Translator) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     bi18n.t0(tr, "checkout.title")
 }
 
 /// Formats message `checkout.total`.
-pub fn t_checkout_total(tr: bi18n.Translator, amount: bintl.Number) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {
+pub fn t_checkout_total(tr: bi18n.Translator, amount: bintl.Number) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     bi18n.t(tr, "checkout.total", [
         bi18n.arg_num("amount", amount.clone())
     ])
 }
 
 /// Formats message `greeting`.
-pub fn t_greeting(tr: bi18n.Translator, gender: str, name: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {
+pub fn t_greeting(tr: bi18n.Translator, gender: str, name: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     bi18n.t(tr, "greeting", [
         bi18n.arg_str("gender", gender)
         ("name", name.clone())
@@ -29,14 +29,14 @@ pub fn t_greeting(tr: bi18n.Translator, gender: str, name: bi18n.Value) -> str n
 }
 
 /// Formats message `hello`.
-pub fn t_hello(tr: bi18n.Translator, name: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {
+pub fn t_hello(tr: bi18n.Translator, name: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     bi18n.t(tr, "hello", [
         ("name", name.clone())
     ])
 }
 
 /// Formats message `profile`.
-pub fn t_profile(tr: bi18n.Translator, type_: bi18n.Value, user_id: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {
+pub fn t_profile(tr: bi18n.Translator, type_: bi18n.Value, user_id: bi18n.Value) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     bi18n.t(tr, "profile", [
         ("type", type_.clone())
         ("user-id", user_id.clone())
@@ -44,6 +44,6 @@ pub fn t_profile(tr: bi18n.Translator, type_: bi18n.Value, user_id: bi18n.Value)
 }
 
 /// Formats message `welcome`.
-pub fn t_welcome(tr: bi18n.Translator) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } {
+pub fn t_welcome(tr: bi18n.Translator) -> str needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     bi18n.t0(tr, "welcome")
 }

@@ -11,18 +11,18 @@ pub fn args(pairs: [(str, Value)]) -> Args needs { Normalizer } {
 }
 
 /// Formats message `id` using `tr` with empty arguments.
-pub fn t0(tr: Translator, id: str) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+pub fn t0(tr: Translator, id: str) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     tr.format(id, Args.new())
 }
 
 /// Formats message `id` using `tr` and `(name, value)` pairs.
 /// Idiomatic Blood replacement for Rust's `t!` macro.
-pub fn t(tr: Translator, id: str, pairs: [(str, Value)]) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+pub fn t(tr: Translator, id: str, pairs: [(str, Value)]) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     tr.format(id, args(pairs))
 }
 
 /// Formats message `id` using `tr` and pre-built `Args`.
-pub fn t_args(tr: Translator, id: str, a: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+pub fn t_args(tr: Translator, id: str, a: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     tr.format(id, a)
 }
 

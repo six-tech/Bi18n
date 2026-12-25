@@ -1,6 +1,6 @@
 namespace bi18n
 
-priv fn sel_fmt(tag: str, source: str, a: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, ParseError } {
+priv fn sel_fmt(tag: str, source: str, a: Args) -> str needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } fails { bintl.IntlError, ParseError } {
     let res: Formatted<str> = MessageFormatter.new(bintl.parse_locale(tag)?).format(Message.parse(source)?, a)
     assert res.errors.is_empty()
     res.text
@@ -11,7 +11,7 @@ priv fn cart_src() -> str {
 }
 
 test "exact_numbers_beat_categories" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         assert sel_fmt("en", cart_src(), Args.new().with_i64("n", 0i64))? == "empty"
         assert sel_fmt("en", cart_src(), Args.new().with_i64("n", 1i64))? == "one item"
         assert sel_fmt("en", cart_src(), Args.new().with_i64("n", 2i64))? == "2 items"
@@ -19,7 +19,7 @@ test "exact_numbers_beat_categories" {
 }
 
 test "plural_categories_per_language" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         assert sel_fmt("pl", cart_src(), Args.new().with_i64("n", 3i64))? == "3 items (few)"
         assert sel_fmt("pl", cart_src(), Args.new().with_i64("n", 5i64))? == "5 items (many)"
         assert sel_fmt("hr", cart_src(), Args.new().with_i64("n", 21i64))? == "one item"
@@ -30,7 +30,7 @@ test "plural_categories_per_language" {
 }
 
 test "ordinals_and_exact_selection" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let ordinal: str = ".input {$$n :number select=ordinal}\n.match $$n\none {{{$$n}st}}\ntwo {{{$$n}nd}}\nfew {{{$$n}rd}}\n* {{{$$n}th}}"
         assert sel_fmt("en", ordinal, Args.new().with_i64("n", 1i64))? == "1st"
         assert sel_fmt("en", ordinal, Args.new().with_i64("n", 2i64))? == "2nd"
@@ -46,7 +46,7 @@ test "ordinals_and_exact_selection" {
 }
 
 test "integer_selects_on_the_rounded_value" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: str = r".input {$n :integer} .match $n one {{one}} * {{other {$n}}}"
         assert sel_fmt("en", msg, Args.new().with_f64("n", 1.2))? == "one"
         assert sel_fmt("en", msg, Args.new().with_f64("n", 2.6))? == "other 3"
@@ -54,7 +54,7 @@ test "integer_selects_on_the_rounded_value" {
 }
 
 test "text_selection" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: str = ".input {$$gender :string}\n.match $$gender\nfemale {{She replied.}}\nmale {{He replied.}}\n* {{They replied.}}"
         assert sel_fmt("en", msg, Args.new().with_str("gender", "female"))? == "She replied."
         assert sel_fmt("en", msg, Args.new().with_str("gender", "other"))? == "They replied."
@@ -65,7 +65,7 @@ test "text_selection" {
 }
 
 test "several_selectors_rank_the_first_highest" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: str = ".input {$$host :string} .input {$$guests :number}\n.match $$host $$guests\nfemale 0 {{{$$host} does not give a party.}}\nfemale 1 {{{$$host} invites one guest to her party.}}\nfemale * {{{$$host} invites {$$guests} people to her party.}}\n* 0 {{{$$host} does not give a party.}}\n* one {{{$$host} invites one guest to their party.}}\n* * {{{$$host} invites {$$guests} people to their party.}}"
         let a1: Args = Args.new().with_str("host", "female").with_str("gender", "x").with_i64("guests", 1i64)
         let a2: Args = Args.new().with_str("host", "Sam").with_str("gender", "x").with_i64("guests", 1i64)
@@ -77,7 +77,7 @@ test "several_selectors_rank_the_first_highest" {
 }
 
 test "a_selector_that_cannot_select_takes_the_fallback_variant" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: Message = Message.parse(r".input {$n :number} .match $n one {{one}} * {{other}}")?
         let res: Formatted<str> = MessageFormatter.new(bintl.parse_locale("en")?).format(msg, Args.new())
         assert res.text == "other"

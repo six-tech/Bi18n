@@ -1,7 +1,7 @@
 /// Optional YAML/TOML catalog loaders and rust-i18n placeholder migration for bi18n.
 Package {
-    name: "bi18n.formats"
-    version: "0.1.2"
+    name: "bi18n_formats"
+    version: "0.1.3"
     caps: []
     test_caps: [.Fs, .Env, .Stdio]
     deps: [

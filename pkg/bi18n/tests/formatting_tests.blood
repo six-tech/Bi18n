@@ -4,12 +4,12 @@ priv fn en_fmt() -> MessageFormatter fails { bintl.IntlError } {
     MessageFormatter.new(bintl.parse_locale("en")?)
 }
 
-priv fn fmt_msg(source: str, a: Args) -> Formatted<str> needs { Normalizer, CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, ParseError } {
+priv fn fmt_msg(source: str, a: Args) -> Formatted<str> needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } fails { bintl.IntlError, ParseError } {
     en_fmt()?.format(Message.parse(source)?, a)
 }
 
 test "variables_and_literals" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let a: Args = Args.new().with_str("name", "Ana").with_f64("count", 1234.5)
         let res: Formatted<str> = fmt_msg(r"Hi {$name}, {$count} and {|literal|} and {42}", a)?
         assert res.errors.is_empty()
@@ -18,7 +18,7 @@ test "variables_and_literals" {
 }
 
 test "declarations_compose" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let a: Args = Args.new().with_i64("price", 3i64)
         let res: Formatted<str> = fmt_msg(
             ".input {$$price :number minimumFractionDigits=2}\n.local $$double = {$$price :number maximumFractionDigits=2}\n.local $$copy = {$$double}\n{{{$$price} {$$double} {$$copy}}}",
@@ -30,7 +30,7 @@ test "declarations_compose" {
 }
 
 test "fallbacks_show_what_failed" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let res: Formatted<str> = fmt_msg(
             r"Hello {$missing} {|lit| :nope} {:clock} {$name :number}",
             Args.new().with_str("name", "x"),
@@ -46,7 +46,7 @@ test "fallbacks_show_what_failed" {
 }
 
 test "markup_is_kept_in_parts_and_left_out_of_text" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: Message = Message.parse(r"Read {#link href=$url}the guide{/link}.")?
         let a: Args = Args.new().with_str("url", "https://example.com")
         assert en_fmt()?.format(msg, a).text == "Read the guide."
@@ -63,7 +63,7 @@ test "markup_is_kept_in_parts_and_left_out_of_text" {
 }
 
 test "parts_name_the_function" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: Message = Message.parse(r"{$n :integer} {$s}")?
         let a: Args = Args.new().with_f64("n", 2.7).with_str("s", "x")
         let parts: Vec<Part> = en_fmt()?.format_to_parts(msg, a).text
@@ -73,7 +73,7 @@ test "parts_name_the_function" {
 }
 
 test "bidi_isolation" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: Message = Message.parse(r"{$name} has {$n :number} points")?
         let a: Args = Args.new().with_str("name", "שלום").with_i64("n", 5i64)
         let isolated: str = en_fmt()?.with_bidi_isolation(.Default).format(msg, a).text
@@ -86,7 +86,7 @@ test "bidi_isolation" {
 }
 
 test "message_format_shortcut" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: Message = Message.parse(r"Hi {$who}")?
         assert msg.format(bintl.parse_locale("en")?, Args.new().with_str("who", "you")) == "Hi you"
         assert msg.source() == r"Hi {$who}"
@@ -94,7 +94,7 @@ test "message_format_shortcut" {
 }
 
 test "doctest_message_parse_format" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let msg: Message = Message.parse(
             ".input {$$count :number}\n.match $$count\n0   {{Your cart is empty.}}\none {{One item in your cart.}}\n*   {{{$$count} items in your cart.}}",
         )?

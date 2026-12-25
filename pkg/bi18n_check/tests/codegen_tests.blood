@@ -9,7 +9,7 @@ priv fn cg_tests_base_dir() -> str needs { std.sys.Fs } {
     }
 }
 
-priv fn cg_build_translator() -> bi18n.Translator needs { std.sys.Fs, bi18n.Normalizer } fails { std.sys.IoError, std.Malformed, bintl.IntlError, bi18n.LoadError } {
+priv fn cg_build_translator() -> bi18n.Translator needs { std.sys.Fs, bi18n.Normalizer, bintl.LocaleDataProvider } fails { std.sys.IoError, std.Malformed, bintl.IntlError, bi18n.LoadError } {
     let base: str = "${cg_tests_base_dir()}/locales"
     let en_b: bi18n.Bundle = bi18n.Bundle.new(bintl.parse_locale("en")?)
     en_b.add_json(std.sys.Fs.read_text("$base/en.json")?)?
@@ -24,7 +24,7 @@ priv fn cg_build_translator() -> bi18n.Translator needs { std.sys.Fs, bi18n.Norm
 }
 
 test "codegen_emits_typed_deterministic_blood_wrappers" {
-    provide { std.sys.SystemFs, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { std.sys.SystemFs, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let base: str = cg_tests_base_dir()
         let settings: Settings = Settings {
             messages: "locales"

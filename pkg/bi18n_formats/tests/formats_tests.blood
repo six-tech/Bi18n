@@ -9,7 +9,7 @@ priv fn assert_migrated_parses_and_formats(
     want_mf2: str,
     args: bi18n.Args,
     want_rendered: str,
-) needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem } fails { bintl.IntlError, bi18n.ParseError } {
+) needs { bi18n.Normalizer, bi18n.CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } fails { bintl.IntlError, bi18n.ParseError } {
     let converted: str = convert_rust_i18n_placeholders(input)
     assert converted == want_mf2
     // Idempotence: a second conversion must produce the exact same MF2 string.
@@ -22,7 +22,7 @@ priv fn assert_migrated_parses_and_formats(
 // --- REQ-09: YAML 1.2.2 strict text-only loader ---
 
 test "yaml_nested_mappings_prefix_and_styles" {
-    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let b: bi18n.Bundle = en_bundle()?
         let doc: str = r#"
 _version: 1
@@ -136,7 +136,7 @@ nested:
 }
 
 test "yaml_aliases_duplicates_empty_and_root_errors" {
-    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         // Empty and comment-only documents succeed cleanly.
         let empty_b: bi18n.Bundle = en_bundle()?
         add_yaml(mut empty_b, "")?
@@ -190,7 +190,7 @@ dialog: *btns
 // --- REQ-10: TOML strict text-only loader ---
 
 test "toml_tables_dotted_quoted_inline_prefix_and_version_skip" {
-    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let b: bi18n.Bundle = en_bundle()?
         let doc: str = r#"
 _version = 1
@@ -298,7 +298,7 @@ test "format_load_error_show_and_to_str" {
 // --- REQ-11: rust-i18n placeholder migration ---
 
 test "migrate_fast_path_utf8_and_basic_placeholders" {
-    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         assert_migrated_parses_and_formats("", "", bi18n.Args.new(), "")?
         assert_migrated_parses_and_formats(
             "Plain UTF-8: Café 日本語 🚀",
@@ -329,7 +329,7 @@ test "migrate_fast_path_utf8_and_basic_placeholders" {
 }
 
 test "migrate_escapes_braces_backslashes_and_invalid_placeholders" {
-    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         // Escaped `%%{var}` and `\%{var}` become `%\{var\}` -> render literal `%{var}`.
         assert_migrated_parses_and_formats(
             r"Literal %%{var} and \%{other}!",
@@ -381,7 +381,7 @@ test "migrate_escapes_braces_backslashes_and_invalid_placeholders" {
 }
 
 test "migrate_preserves_mf2_complex_and_plural_templates" {
-    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { bi18n.IdentityNormalizer, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let plural_in: str = r#".input {$count :number}
 .match $count
 one {{You have %{count} item for %{user}}}

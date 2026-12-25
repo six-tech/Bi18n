@@ -59,7 +59,7 @@ pub fn NumberValue.format_text(nv: NumberValue) -> str {
 }
 
 /// The writing direction of this number's locale.
-pub fn NumberValue.direction(nv: NumberValue) -> bintl.Direction {
+pub fn NumberValue.direction(nv: NumberValue) -> bintl.Direction needs { bintl.LocaleDataProvider } {
     bintl.direction(nv.locale)
 }
 
@@ -100,7 +100,7 @@ pub fn eval_number_function(
     mut ctx: FunctionContext,
     operand: Option<Value>,
     options: Options,
-) -> NumberValue needs { CustomFunctions } fails { FunctionError } {
+) -> NumberValue needs { CustomFunctions, bintl.LocaleDataProvider } fails { FunctionError } {
     let locale: bintl.Locale = ctx.locale()
     let prev: Option<NumberValue> = match operand {
         .Some(.Resolved(.Number(nv))) => .Some(nv.clone())

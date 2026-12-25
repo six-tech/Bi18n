@@ -1,6 +1,6 @@
 namespace bi18n
 
-priv fn macros_translator() -> Translator needs { Normalizer } fails { bintl.IntlError, LoadError } {
+priv fn macros_translator() -> Translator needs { Normalizer, bintl.LocaleDataProvider } fails { bintl.IntlError, LoadError } {
     let en: Bundle = Bundle.new(bintl.parse_locale("en")?)
     en.add_json(
         r#"{"hello": "Hello, {$name}!", "items": ".input {$count :number}\n.match $count\none {{One item}}\n* {{{$count} items}}", "profile": { "id": "User {$user-id} is {$type}." }, "due": "Due {$when :date length=long}."}"#,
@@ -62,7 +62,7 @@ test "args_values_are_expressions" {
 }
 
 test "t_formats_with_a_translator" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = macros_translator()?
         assert t(tr, "hello", [arg_str("name", "Ana")]) == "Hello, Ana!"
         assert t(tr, "hello", [arg_str("name", "Iva")]) == "Hello, Iva!"
@@ -78,7 +78,7 @@ test "t_formats_with_a_translator" {
 }
 
 test "t_takes_borrowed_and_helper_forms" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = macros_translator()?
         let a: Args = args([arg_i64("count", 2i64)])
         assert t_args(tr, "items", a) == "2 items"
@@ -91,7 +91,7 @@ priv service I18nService {
     fn translate(id: str, a: Args) -> str
 }
 
-priv layer AppI18n(tr: Translator): I18nService needs { Normalizer, CustomFunctions, bintl.CalendarSystem } {
+priv layer AppI18n(tr: Translator): I18nService needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
     pub fn translate(id: str, a: Args) -> str {
         tr.format(id, a)
     }
@@ -102,7 +102,7 @@ priv fn greet_via_service() -> str needs { I18nService, Normalizer } {
 }
 
 test "t_takes_a_frameworks_service" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = macros_translator()?
         provide { AppI18n(tr) } {
             assert I18nService.translate("hello", args([arg_str("name", "Ana")])) == "Hello, Ana!"
@@ -113,7 +113,7 @@ test "t_takes_a_frameworks_service" {
 }
 
 test "doctest_args_and_t" {
-    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { IdentityNormalizer, NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let tr: Translator = macros_translator()?
         assert t(tr, "hello", [arg_str("name", "Ana")]) == "Hello, Ana!"
         assert t(tr, "items", [arg_i64("count", 1i64)]) == "One item"

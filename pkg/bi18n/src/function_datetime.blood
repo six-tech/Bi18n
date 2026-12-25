@@ -33,7 +33,7 @@ pub fn DateTimeValue.format_text(dv: DateTimeValue) -> str {
 }
 
 /// The writing direction of this value's locale.
-pub fn DateTimeValue.direction(dv: DateTimeValue) -> bintl.Direction {
+pub fn DateTimeValue.direction(dv: DateTimeValue) -> bintl.Direction needs { bintl.LocaleDataProvider } {
     bintl.direction(dv.locale)
 }
 
@@ -44,7 +44,7 @@ pub fn eval_datetime_function(
     mut ctx: FunctionContext,
     operand: Option<Value>,
     options: Options,
-) -> DateTimeValue needs { CustomFunctions, bintl.CalendarSystem } fails { FunctionError } {
+) -> DateTimeValue needs { CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } fails { FunctionError } {
     let locale: bintl.Locale = ctx.locale()
     let .Some(op) = operand else {
         fail .BadOperand("a date function needs an operand")

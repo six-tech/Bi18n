@@ -39,7 +39,7 @@ priv fn build_locales_bundle(tag: str, pairs: [(str, str)]) -> bi18n.Bundle need
     b
 }
 
-priv fn build_locales_translator() -> bi18n.Translator needs { std.sys.Fs, bi18n.Normalizer } fails { std.sys.IoError, std.Malformed, bintl.IntlError, bi18n.LoadError } {
+priv fn build_locales_translator() -> bi18n.Translator needs { std.sys.Fs, bi18n.Normalizer, bintl.LocaleDataProvider } fails { std.sys.IoError, std.Malformed, bintl.IntlError, bi18n.LoadError } {
     let base: str = "${tests_base_dir()}/locales"
     let en_main: str = std.sys.Fs.read_text("$base/en.json")?
     let en_tr: str = std.sys.Fs.read_text("$base/en/translation.json")?
@@ -214,7 +214,7 @@ test "near_ids_are_typos" {
 }
 
 test "checked_calls_format_as_bi18n_t_does" {
-    provide { std.sys.SystemFs, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { std.sys.SystemFs, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let settings: Settings = Settings {
             messages: "locales"
             default_locale: "en"
@@ -242,7 +242,7 @@ test "checked_calls_format_as_bi18n_t_does" {
 }
 
 test "a_frameworks_macro_checks_through_check_with_defaults" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, bi18n_nfc.UnicodeNfc, bi18n.NoCustomFunctions, bintl.GregorianCalendar, bintl.LocaleDataProvider.Core } {
         let base: str = "${tests_base_dir()}/locales"
         let en_main: str = std.sys.Fs.read_text("$base/en.json")?
         let hr_main: str = std.sys.Fs.read_text("$base/hr.json")?
