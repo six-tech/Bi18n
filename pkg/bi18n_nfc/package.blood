@@ -7,4 +7,7 @@ Package {
     deps: [
         Dep { name: "bi18n" }
     ]
+    test_deps: [
+        Dep { name: "bintl", source: .Git { url: "https://github.com/six-tech/BIntl.git", rev: "bc82108649a8e2d62e0d8c11baab47ca13d699b0", path: "pkg/bintl" } }
+    ]
 }
