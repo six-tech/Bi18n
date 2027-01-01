@@ -43,7 +43,7 @@ pub fn TranslateError.to_str(err: TranslateError) -> str {
 }
 
 impl std.Show for TranslateError {
-    pub fn show(err: TranslateError, mut out: str) {
+    fn show(err: TranslateError, mut out: str) {
         out.push(err.to_str())
     }
 }

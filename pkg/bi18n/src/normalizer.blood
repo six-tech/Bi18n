@@ -9,7 +9,7 @@ pub service Normalizer default IdentityNormalizer {
 
 /// Default no-op normalizer that leaves UTF-8 strings unchanged.
 pub layer IdentityNormalizer: Normalizer {
-    pub fn normalize(text: str) -> str {
+    fn normalize(text: str) -> str {
         text.clone()
     }
 }

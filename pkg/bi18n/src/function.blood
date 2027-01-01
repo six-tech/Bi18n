@@ -70,7 +70,7 @@ pub fn FunctionError.to_str(err: FunctionError) -> str {
 }
 
 impl std.Show for FunctionError {
-    pub fn show(err: FunctionError, mut out: str) {
+    fn show(err: FunctionError, mut out: str) {
         out.push(err.to_str())
     }
 }
@@ -210,7 +210,7 @@ pub service CustomFunctions default NoCustomFunctions {
 
 /// Default layer with no custom functions registered.
 pub layer NoCustomFunctions: CustomFunctions {
-    pub fn call(
+    fn call(
         name: str,
         mut ctx: FunctionContext,
         operand: Option<Value>,
@@ -219,11 +219,11 @@ pub layer NoCustomFunctions: CustomFunctions {
         .None
     }
 
-    pub fn format_custom(val: CustomValue) -> str fails { FunctionError } {
+    fn format_custom(val: CustomValue) -> str fails { FunctionError } {
         fail .Failed("no custom function formatter for `${val.tag}`")
     }
 
-    pub fn select_custom(val: CustomValue, keys: [str]) -> Option<Vec<u64>> {
+    fn select_custom(val: CustomValue, keys: [str]) -> Option<Vec<u64>> {
         .None
     }
 }

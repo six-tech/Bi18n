@@ -4,26 +4,26 @@ Lock {
       name: "bintl"
       url: "https://github.com/six-tech/BIntl.git"
       version: "0.1.3"
-      commit: "bc82108649a8e2d62e0d8c11baab47ca13d699b0"
-      hash: "blake3:5d761246e220bd3907dc5dfba56d39dbf6b0d39e124fe0ff338ba005ffeec0ab"
+      commit: "9029ca3445c4908485e9e993ea6d224569293b5b"
+      hash: "blake3:7f857721dd04471a7086d272f9b337fccd7ae9aefbd3d10e051925aa9f6cc6f3"
       path: "pkg/bintl"
     }
     LockedDep {
       name: "toml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.28"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:8b3f303c8b4fbc3ea24d7c42f94b2920a6966a402181104258ab8a4759dbf10f"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:e609907271f593f73a298009db1c7599a6af0f85f33134dc0a01f820fcc58b24"
       path: "pkg/toml"
     }
     LockedDep {
       name: "yaml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.28"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:ea61ae24e3c8f1196f5ed30cb66cdb72cfe3bf1842b005eb53c4eed0151d4660"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:f539986e616f05daf0702f54ca9af1760a7d30eaeccb40ad11eff20d3739e9a0"
       path: "pkg/yaml"
     }
   ]

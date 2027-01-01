@@ -87,7 +87,7 @@ priv fn select_test_value(cv: bi18n.CustomValue, keys: [str]) -> Option<Vec<u64>
 }
 
 priv layer NfcConformanceFunctions: bi18n.CustomFunctions {
-    pub fn call(
+    fn call(
         name: str,
         mut ctx: bi18n.FunctionContext,
         operand: Option<bi18n.Value>,
@@ -157,14 +157,14 @@ priv layer NfcConformanceFunctions: bi18n.CustomFunctions {
         .Some(.Custom(cv))
     }
 
-    pub fn format_custom(val: bi18n.CustomValue) -> str fails { bi18n.FunctionError } {
+    fn format_custom(val: bi18n.CustomValue) -> str fails { bi18n.FunctionError } {
         if val.tag == "mf2-test" {
             return format_test_value(val)?
         }
         fail .Failed("unknown custom value")
     }
 
-    pub fn select_custom(val: bi18n.CustomValue, keys: [str]) -> Option<Vec<u64>> {
+    fn select_custom(val: bi18n.CustomValue, keys: [str]) -> Option<Vec<u64>> {
         if val.tag == "mf2-test" {
             return select_test_value(val, keys)
         }

@@ -20,7 +20,7 @@ pub fn add_yaml_with_prefix(
         allow_duplicate_keys: false
         validate_aliases: true
     }
-    let doc: yaml.Doc = match (try yaml.parse_with(yaml_src, opts)) {
+    let doc: yaml.Doc = match (try yaml.Doc.parse(yaml_src, opts)) {
         .Ok(d) => d
         .Err(err) => fail .Yaml(std.text.show(err))
     }

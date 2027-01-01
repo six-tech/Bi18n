@@ -150,7 +150,7 @@ pub fn normalize_nfc(text: str) -> str {
 
 /// Opt-in `bi18n.Normalizer` layer performing full Unicode UAX #15 NFC normalization.
 pub layer UnicodeNfc: bi18n.Normalizer {
-    pub fn normalize(text: str) -> str {
+    fn normalize(text: str) -> str {
         normalize_nfc(text)
     }
 }

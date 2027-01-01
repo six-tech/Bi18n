@@ -92,7 +92,7 @@ priv service I18nService {
 }
 
 priv layer AppI18n(tr: Translator): I18nService needs { Normalizer, CustomFunctions, bintl.CalendarSystem, bintl.LocaleDataProvider } {
-    pub fn translate(id: str, a: Args) -> str {
+    fn translate(id: str, a: Args) -> str {
         tr.format(id, a)
     }
 }

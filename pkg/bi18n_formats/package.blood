@@ -10,6 +10,6 @@ Package {
         Dep { name: "toml", source: .Blood }
     ]
     test_deps: [
-        Dep { name: "bintl", source: .Git { url: "https://github.com/six-tech/BIntl.git", rev: "bc82108649a8e2d62e0d8c11baab47ca13d699b0", path: "pkg/bintl" } }
+        Dep { name: "bintl", source: .Git { url: "https://github.com/six-tech/BIntl.git", rev: "9029ca3445c4908485e9e993ea6d224569293b5b", path: "pkg/bintl" } }
     ]
 }

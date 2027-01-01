@@ -32,7 +32,7 @@ pub fn FormatLoadError.to_str(err: FormatLoadError) -> str {
 }
 
 impl std.Show for FormatLoadError {
-    pub fn show(err: FormatLoadError, mut out: str) {
+    fn show(err: FormatLoadError, mut out: str) {
         out.push(err.to_str())
     }
 }

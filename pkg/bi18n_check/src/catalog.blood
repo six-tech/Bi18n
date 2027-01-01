@@ -17,7 +17,7 @@ pub fn CheckError.to_str(err: CheckError) -> str {
 }
 
 impl std.Show for CheckError {
-    pub fn show(err: CheckError, mut out: str) {
+    fn show(err: CheckError, mut out: str) {
         out.push(err.message)
     }
 }

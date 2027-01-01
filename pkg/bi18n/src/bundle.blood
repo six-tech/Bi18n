@@ -18,7 +18,7 @@ pub fn MessageError.to_str(err: MessageError) -> str {
 }
 
 impl std.Show for MessageError {
-    pub fn show(err: MessageError, mut out: str) {
+    fn show(err: MessageError, mut out: str) {
         out.push(err.to_str())
     }
 }
@@ -52,7 +52,7 @@ pub fn LoadError.to_str(err: LoadError) -> str {
 }
 
 impl std.Show for LoadError {
-    pub fn show(err: LoadError, mut out: str) {
+    fn show(err: LoadError, mut out: str) {
         out.push(err.to_str())
     }
 }

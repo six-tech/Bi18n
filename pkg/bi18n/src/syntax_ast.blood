@@ -192,7 +192,7 @@ pub fn DataModelError.to_str(err: DataModelError) -> str {
 }
 
 impl std.Show for DataModelError {
-    pub fn show(err: DataModelError, mut out: str) {
+    fn show(err: DataModelError, mut out: str) {
         out.push(err.to_str())
     }
 }
@@ -220,7 +220,7 @@ pub fn ParseError.to_str(err: ParseError) -> str {
 }
 
 impl std.Show for ParseError {
-    pub fn show(err: ParseError, mut out: str) {
+    fn show(err: ParseError, mut out: str) {
         out.push(err.to_str())
     }
 }

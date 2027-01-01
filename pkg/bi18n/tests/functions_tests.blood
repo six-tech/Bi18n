@@ -7,7 +7,7 @@ priv fn fmt_ok(tag: str, source: str, a: Args) -> str needs { Normalizer, Custom
 }
 
 priv layer ShoutFunctions: CustomFunctions {
-    pub fn call(
+    fn call(
         name: str,
         mut ctx: FunctionContext,
         operand: Option<Value>,
@@ -32,14 +32,14 @@ priv layer ShoutFunctions: CustomFunctions {
         .Some(.Custom(CustomValue.new("shout", upper)))
     }
 
-    pub fn format_custom(val: CustomValue) -> str fails { FunctionError } {
+    fn format_custom(val: CustomValue) -> str fails { FunctionError } {
         if val.tag == "shout" {
             return val.payload.clone()
         }
         fail .Failed("unknown custom value")
     }
 
-    pub fn select_custom(val: CustomValue, keys: [str]) -> Option<Vec<u64>> {
+    fn select_custom(val: CustomValue, keys: [str]) -> Option<Vec<u64>> {
         .None
     }
 }

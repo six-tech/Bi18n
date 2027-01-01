@@ -128,7 +128,7 @@ pub fn FormatError.to_str(err: FormatError) -> str {
 }
 
 impl std.Show for FormatError {
-    pub fn show(err: FormatError, mut out: str) {
+    fn show(err: FormatError, mut out: str) {
         out.push(err.to_str())
     }
 }
